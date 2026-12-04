@@ -22,9 +22,11 @@ pgvector_enabled = true
 machine_type = "e2-small"
 
 # PostgreSQL configuration
-postgres_db_name     = "rag_taxonomy"
-postgres_db_user     = "rag_admin"
-postgres_db_password = "CHANGEME" # Override via TF_VAR_postgres_db_password env var
+postgres_db_name = "rag_taxonomy"
+postgres_db_user = "rag_admin"
+# postgres_db_password is intentionally NOT set: a literal here would override TF_VAR_postgres_db_password
+# (-var-file beats the environment) and be written to Secret Manager. Leave unset: the module
+# generates the password ephemerally (docs/SECRETS-OUT-OF-STATE.md).
 max_connections      = "50"
 shared_buffers       = "256MB"
 work_mem             = "8MB"
