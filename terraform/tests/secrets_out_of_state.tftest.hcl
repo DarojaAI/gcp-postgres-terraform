@@ -3,12 +3,9 @@
 # google/http/null are mocked (no credentials needed); random is real so the ephemeral
 # random_password path is exercised. Run: terraform test (>= 1.11).
 #
-# All runs are plan-only on purpose: google_compute_disk.postgres_data has
-# lifecycle.prevent_destroy = true, and an applied test state would have to be destroyed
-# at teardown, which prevent_destroy forbids. Mock providers fill computed attributes at
-# plan time, so the assertions below see the same attribute set an apply would store.
-# The prevent_destroy / create_before_destroy / auto_delete settings themselves are
-# asserted statically in tests/test_replacement_safety.py (CI: pytest -q tests).
+# The first run applies (as before) so later runs see known values from state. The
+# prevent_destroy / create_before_destroy / auto_delete settings are asserted statically in
+# tests/test_replacement_safety.py (CI: pytest -q tests).
 
 mock_provider "google" {}
 mock_provider "http" {}
@@ -24,7 +21,7 @@ variables {
 }
 
 run "caller_supplied_password_never_lands_in_state" {
-  command = plan
+  command = apply
 
   variables {
     postgres_db_password = "CANARY-caller-supplied-0123456789"
