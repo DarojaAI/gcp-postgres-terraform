@@ -1,0 +1,149 @@
+#!/bin/bash
+# =============================================================================
+# disk_guard.sh - data-disk safety library for postgres_init.sh
+# =============================================================================
+# Sourced (embedded) by the VM startup script and by tests/shell/disk_guard.bats.
+# This is NOT a Terraform template: plain shell, plain `$`.
+#
+# Contract: the data disk outlives the VM. A fresh boot disk (new VM) must be able
+# to re-attach the old data disk and reuse it WITHOUT ever formatting it.
+#
+#   pg_disk_prepare DEVICE LABEL MOUNT_POINT
+#     blank device                       -> mkfs.ext4 -L LABEL, mount          (first ever boot)
+#     ext4, label == LABEL               -> mount                              (replacement / reboot)
+#     ext4, NO label, pg_data/PG_VERSION -> label it (e2label, no data write), mount
+#                                           (disk formatted by the pre-v5 script, which never labelled)
+#     anything else                      -> REFUSE, return 3, touch nothing
+#
+#   pg_data_state DIR VERSION -> fresh | reuse | version-mismatch | foreign
+#
+# Every external command is overridable (BLKID, MKFS, MOUNT, UMOUNT, E2LABEL, MOUNTPOINT_CMD) so tests
+# can stub them; PG_DISK_ALLOW_FILE=1 lets tests use a regular file as the "device".
+# =============================================================================
+
+PG_DISK_LABEL_DEFAULT="pgdata"
+
+_pg_disk_log() { echo "[disk-guard] $*" >&2; }
+
+_pg_disk_refuse() {
+  _pg_disk_log "REFUSING: $*"
+  _pg_disk_log "Nothing was formatted or modified. Inspect the disk by hand (blkid, lsblk)."
+  return 3
+}
+
+# blkid prints nothing and exits 2 when it finds no signature; treat that as empty output.
+_pg_blkid() { "${BLKID:-blkid}" "$@" 2>/dev/null || true; }
+
+# Resolve the device symlink and make sure it is a real, whole, non-boot data disk.
+pg_disk_resolve() {
+  local dev="$1" real root_src root_disk
+  if [[ ! -e "$dev" ]]; then
+    _pg_disk_refuse "data disk $dev does not exist (is the disk attached with device_name=postgres-data?)"
+    return 3
+  fi
+  real="$(readlink -f "$dev")"
+  if [[ ! -b "$real" && "${PG_DISK_ALLOW_FILE:-0}" != "1" ]]; then
+    _pg_disk_refuse "$dev ($real) is not a block device"
+    return 3
+  fi
+  # Never operate on the disk that holds /
+  root_src="$(findmnt -n -o SOURCE / 2>/dev/null || true)"
+  if [[ -n "$root_src" && -b "$root_src" ]]; then
+    root_disk="/dev/$(lsblk -no PKNAME "$root_src" 2>/dev/null | head -1)"
+    if [[ "$root_disk" != "/dev/" && "$(readlink -f "$root_disk")" == "$real" ]]; then
+      _pg_disk_refuse "$dev resolves to the boot disk $real"
+      return 3
+    fi
+  fi
+  echo "$real"
+}
+
+# True when the first MiB of the device is all zero bytes.
+_pg_disk_is_blank() {
+  cmp -s -n 1048576 "$1" /dev/zero
+}
+
+# Read-only, no-journal-replay mount to look for an existing cluster. Writes nothing.
+_pg_disk_has_cluster() {
+  local dev="$1" tmp rc=1
+  tmp="$(mktemp -d)"
+  if "${MOUNT:-mount}" -o ro,noload "$dev" "$tmp" 2>/dev/null; then
+    [[ -f "$tmp/pg_data/PG_VERSION" ]] && rc=0
+    "${UMOUNT:-umount}" "$tmp" 2>/dev/null || true
+  fi
+  rmdir "$tmp" 2>/dev/null || true
+  return $rc
+}
+
+pg_disk_prepare() {
+  local dev="$1" label="${2:-$PG_DISK_LABEL_DEFAULT}" mp="$3" real fstype cur_label ptype
+
+  real="$(pg_disk_resolve "$dev")" || return 3
+
+  fstype="$(_pg_blkid -p -o value -s TYPE "$real")"
+  cur_label="$(_pg_blkid -p -o value -s LABEL "$real")"
+  ptype="$(_pg_blkid -p -o value -s PTTYPE "$real")"
+
+  if [[ -n "$ptype" ]]; then
+    _pg_disk_refuse "$real has a partition table ($ptype); expected a bare filesystem"
+    return 3
+  fi
+
+  if [[ -z "$fstype" ]]; then
+    # No recognised signature. Only format if the start of the device is truly zeroed.
+    if ! _pg_disk_is_blank "$real"; then
+      _pg_disk_refuse "$real has no known filesystem but is not blank (unknown data in the first MiB)"
+      return 3
+    fi
+    _pg_disk_log "$real is blank: creating ext4 filesystem labelled '$label'"
+    "${MKFS:-mkfs.ext4}" -F -L "$label" "$real" >&2 || return 3
+  elif [[ "$fstype" != "ext4" ]]; then
+    _pg_disk_refuse "$real holds a '$fstype' filesystem, expected ext4"
+    return 3
+  elif [[ "$cur_label" == "$label" ]]; then
+    _pg_disk_log "$real already has ext4 label '$label': reusing as is"
+  elif [[ -z "$cur_label" ]]; then
+    if _pg_disk_has_cluster "$real"; then
+      _pg_disk_log "$real is an unlabelled ext4 disk holding pg_data/PG_VERSION (pre-v5 layout): adopting it, adding label '$label' only"
+      "${E2LABEL:-e2label}" "$real" "$label" >&2 || return 3
+    else
+      _pg_disk_refuse "$real has an unlabelled ext4 filesystem with no pg_data/PG_VERSION"
+      return 3
+    fi
+  else
+    _pg_disk_refuse "$real has ext4 label '$cur_label', expected '$label'"
+    return 3
+  fi
+
+  # Mount by label (stable across device renames); keep exactly one fstab entry for the mount point.
+  mkdir -p "$mp"
+  local fstab="${PG_FSTAB:-/etc/fstab}"
+  if ! grep -qE "[[:space:]]${mp}[[:space:]]" "$fstab" 2>/dev/null; then
+    echo "LABEL=$label $mp ext4 defaults,nofail 0 2" >> "$fstab"
+  fi
+  if ! "${MOUNTPOINT_CMD:-mountpoint}" -q "$mp" 2>/dev/null; then
+    "${MOUNT:-mount}" "$mp" || "${MOUNT:-mount}" -L "$label" "$mp" || return 3
+  fi
+  if ! "${MOUNTPOINT_CMD:-mountpoint}" -q "$mp" 2>/dev/null; then
+    _pg_disk_refuse "mount point $mp is not mounted after mount"
+    return 3
+  fi
+  _pg_disk_log "data disk ready at $mp (label $label)"
+}
+
+# Decide what to do with the PostgreSQL data directory.
+#   fresh            missing or empty               -> initdb is allowed
+#   reuse            PG_VERSION == VERSION          -> adopt the existing cluster, never initdb
+#   version-mismatch PG_VERSION != VERSION          -> refuse (pg_upgrade is a separate, manual job)
+#   foreign          non-empty without PG_VERSION   -> refuse
+pg_data_state() {
+  local dir="$1" want="$2" have
+  if [[ ! -d "$dir" ]] || [[ -z "$(ls -A "$dir" 2>/dev/null)" ]]; then
+    echo fresh
+  elif [[ -f "$dir/PG_VERSION" ]]; then
+    have="$(tr -d '[:space:]' < "$dir/PG_VERSION")"
+    if [[ "$have" == "$want" ]]; then echo reuse; else echo version-mismatch; fi
+  else
+    echo foreign
+  fi
+}
