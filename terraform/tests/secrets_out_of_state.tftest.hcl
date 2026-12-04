@@ -36,6 +36,10 @@ run "caller_supplied_password_never_lands_in_state" {
 run "generated_password_is_not_in_state" {
   command = apply
 
+  variables {
+    postgres_db_password = null # module generates it with the ephemeral random_password
+  }
+
   assert {
     condition     = google_secret_manager_secret_version.postgres_password.secret_data == null
     error_message = "secret_data must stay null: the value is written only through secret_data_wo"
