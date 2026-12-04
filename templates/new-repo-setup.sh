@@ -116,7 +116,6 @@ postgres_instance_name = "$INSTANCE_NAME"
 postgres_version       = "15"
 postgres_db_name       = "postgres"
 postgres_db_user       = "postgres"
-postgres_db_password   = "CHANGE_ME_IN_SECRET_MANAGER"
 postgres_machine_type  = "$MACHINE_TYPE"
 pgvector_enabled       = true
 github_repo            = "$(git remote get-url origin 2>/dev/null | sed 's/.*github.com\///;s/\.git$//' || echo 'owner/repo')"

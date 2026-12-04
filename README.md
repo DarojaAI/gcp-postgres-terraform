@@ -94,7 +94,6 @@ module "postgres" {
 
   # Required
   project_id              = "your-gcp-project"
-  postgres_db_password    = "your-password"
 
   # Optional — all have defaults
   instance_name           = "rag-pg"
@@ -354,7 +353,7 @@ module "postgres" {
   instance_name           = "my-app-db"
   postgres_db_name        = "myapp"
   postgres_db_user        = "myapp_user"
-  postgres_db_password    = var.postgres_db_password   # Store in Secret Manager for production
+  # postgres_db_password omitted: generated ephemerally, written to Secret Manager, never in state
 
   postgres_version       = "15"
   machine_type           = "e2-micro"    # FREE tier eligible
@@ -418,7 +417,8 @@ env {
 |----------|------|----------|-------------|
 | `project_id` | string | **Yes** | GCP project ID. Must be passed explicitly — all GCP resources need it. |
 | `instance_name` | string | **Yes** | Unique name for this DB instance (lowercase, hyphens only). Used as prefix for all resource names. |
-| `postgres_db_password` | string | **Yes** | PostgreSQL password. Store in Secret Manager in production. |
+| `postgres_db_password` | string (ephemeral) | No | Leave `null` (default): the module generates the password and writes it to Secret Manager via a write-only argument, so it is never in state or plan. See [docs/SECRETS-OUT-OF-STATE.md](docs/SECRETS-OUT-OF-STATE.md). |
+| `postgres_db_password_version` | number | No | Rotation counter (default `1`). Bump to write a new generated password; the VM syncs the DB role to it. |
 | `postgres_db_name` | string | No | Database name. Default: `"postgres"` |
 | `postgres_db_user` | string | No | Database user. Default: `"postgres"` |
 | `postgres_version` | string | No | PostgreSQL version. Default: `"15"`. Options: `"14"`, `"15"`, `"16"` |

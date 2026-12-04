@@ -466,6 +466,71 @@ run_step 17 "Health Checks" '
 '
 
 # ============================================
+# Password sync (every boot + every 5 min; NOT sentinel-guarded)
+# ============================================
+# Step 14 creates the role once, so a later Secret Manager rotation would otherwise
+# leave the role on the old password. This installs a small root-only script that
+# reads the latest secret version with the VM service account and, only when the role
+# cannot log in with it, runs ALTER ROLE ... PASSWORD (statement logging disabled for
+# that session). Rotation is therefore: write a new secret version -> within 5 min
+# the role follows. Terraform never sees or passes the password.
+install_password_sync() {
+  cat > /etc/postgres-password-sync.env <<EOF_ENV
+DB_USER='${db_user}'
+DB_NAME='${db_name}'
+DB_PASSWORD_SECRET_ID='${db_password_secret_id}'
+POSTGRES_PORT='${postgres_port}'
+EOF_ENV
+  cat > /usr/local/sbin/postgres-sync-password.sh <<'EOF_SYNC'
+#!/bin/bash
+set -euo pipefail
+# shellcheck disable=SC1091
+source /etc/postgres-password-sync.env
+token="$(curl -fsS -H 'Metadata-Flavor: Google' \
+  'http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token' \
+  | python3 -c 'import sys,json;print(json.load(sys.stdin)["access_token"])')"
+pw="$(curl -fsS -H "Authorization: Bearer $token" \
+  "https://secretmanager.googleapis.com/v1/$DB_PASSWORD_SECRET_ID/versions/latest:access" \
+  | python3 -c 'import sys,json,base64;print(base64.b64decode(json.load(sys.stdin)["payload"]["data"]).decode())')"
+if PGPASSWORD="$pw" PGCONNECT_TIMEOUT=5 psql -h 127.0.0.1 -p "$POSTGRES_PORT" \
+     -U "$DB_USER" -d "$DB_NAME" -Atqc 'select 1' >/dev/null 2>&1; then
+  exit 0
+fi
+echo "postgres-sync-password: role $DB_USER does not accept the latest secret version; updating role"
+esc="$${pw//\'/\'\'}"
+sudo -u postgres psql -p "$POSTGRES_PORT" -v ON_ERROR_STOP=1 -q <<SQL
+SET log_statement = 'none';
+SET log_min_error_statement = 'panic';
+ALTER ROLE "$DB_USER" WITH PASSWORD '$esc';
+SQL
+EOF_SYNC
+  chmod 0750 /usr/local/sbin/postgres-sync-password.sh
+  cat > /etc/systemd/system/postgres-sync-password.service <<'EOF_SVC'
+[Unit]
+Description=Sync PostgreSQL role password with Secret Manager
+After=postgresql.service network-online.target
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/postgres-sync-password.sh
+EOF_SVC
+  cat > /etc/systemd/system/postgres-sync-password.timer <<'EOF_TMR'
+[Unit]
+Description=Periodic PostgreSQL role password sync
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=5min
+[Install]
+WantedBy=timers.target
+EOF_TMR
+  systemctl daemon-reload
+  systemctl enable --now postgres-sync-password.timer
+}
+install_password_sync
+/usr/local/sbin/postgres-sync-password.sh \
+  || echo "[$(date -Iseconds)] WARNING: initial password sync failed; the timer will retry"
+unset DB_PASSWORD
+
+# ============================================
 # Write READY sentinel (always runs, even if script re-run)
 # ============================================
 echo "[$(date -Iseconds)] Writing READY sentinel..."

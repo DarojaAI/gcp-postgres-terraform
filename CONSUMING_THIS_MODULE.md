@@ -23,7 +23,7 @@ These inputs must be provided to use this module:
 | `postgres_version` | string | PostgreSQL version | `POSTGRES_15` |
 | `postgres_db_name` | string | Initial database name | `myapp_db` |
 | `postgres_db_user` | string | Database user name | `postgres` |
-| `postgres_db_password` | string | Database user password (sensitive) | (generated or provided) |
+| `postgres_db_password` | string (ephemeral) | Optional; null = generated ephemerally, never in state | `null` |
 
 ## Optional Inputs
 

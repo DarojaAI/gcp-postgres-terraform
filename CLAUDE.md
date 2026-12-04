@@ -48,7 +48,7 @@ gcp-postgres-terraform/
 | `vpc_name` | Yes | — | Existing VPC network name |
 | `network_id` | Yes | — | Full VPC resource ID (required to avoid `count` non-determinism — see commit c78b1ba) |
 | `subnet_id` | Yes | — | Full subnet resource ID (same reason as `network_id`) |
-| `postgres_db_password` | Yes | — | DB password (sensitive) |
+| `postgres_db_password` | No | `null` | Ephemeral; null = module generates it (write-only secret, never in state). Rotate via `postgres_db_password_version` |
 | `pgvector_enabled` | No | `true` | Enable pgvector extension |
 | `enable_backups` | No | `true` | Daily backups to GCS |
 | `github_actions_backup_reader_sa` | No | `""` | GHA deploy SA email needing read access to the backup bucket |
@@ -101,3 +101,6 @@ cat VERSION
 # or
 git describe --tags --abbrev=0
 ```
+## Secrets out of state (NON-NEGOTIABLE)
+
+No secret value may land in Terraform state, plan or VM metadata. Secret Manager versions use `secret_data_wo` + `secret_data_wo_version` (never `secret_data`); generated passwords use `ephemeral "random_password"`; password variables are `ephemeral = true`; the VM startup script fetches the password from Secret Manager at boot (never templated in). Requires Terraform >= 1.11. `.github/scripts/check_secrets_out_of_state.py` enforces this in CI. Details and rotation: [docs/SECRETS-OUT-OF-STATE.md](docs/SECRETS-OUT-OF-STATE.md).

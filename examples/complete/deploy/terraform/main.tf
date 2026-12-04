@@ -41,7 +41,8 @@ module "postgres" {
   postgres_version     = var.postgres_version
   postgres_db_name     = var.postgres_db_name
   postgres_db_user     = var.postgres_db_user
-  postgres_db_password = var.postgres_db_password
+  # postgres_db_password omitted: the module generates it ephemerally and writes it to
+  # Secret Manager (never in state). Rotate with postgres_db_password_version.
   machine_type         = var.postgres_machine_type
   pgvector_enabled     = var.pgvector_enabled
   github_actions_enabled = true

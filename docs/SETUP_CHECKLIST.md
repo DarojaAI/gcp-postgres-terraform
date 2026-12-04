@@ -34,7 +34,6 @@ project_id           = "my-gcp-project-123"
 repo_prefix          = "myapp"
 environment          = "prod"
 postgres_instance_name = "myapp-prod-pg"
-postgres_db_password = "your-very-strong-password-here"
 postgres_machine_type = "e2-medium"
 github_repo          = "myorg/myapp"
 ```

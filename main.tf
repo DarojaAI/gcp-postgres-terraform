@@ -26,10 +26,11 @@ module "postgres_module" {
   instance_name = var.instance_name
   machine_type  = var.machine_type
 
-  postgres_version     = var.postgres_version
-  postgres_db_name     = var.postgres_db_name
-  postgres_db_user     = var.postgres_db_user
-  postgres_db_password = var.postgres_db_password
+  postgres_version             = var.postgres_version
+  postgres_db_name             = var.postgres_db_name
+  postgres_db_user             = var.postgres_db_user
+  postgres_db_password         = var.postgres_db_password
+  postgres_db_password_version = var.postgres_db_password_version
 
   disk_size_gb                = var.disk_size_gb
   disk_type                   = var.disk_type

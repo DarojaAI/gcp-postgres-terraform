@@ -41,7 +41,6 @@ module "postgres" {
   source = "github.com/DarojaAI/gcp-postgres-terraform//terraform?ref=v1.10"
 
   project_id = var.project_id
-  postgres_db_password = var.postgres_db_password
   instance_name = "my-pg"
   repo_prefix = var.repo_prefix
   environment = var.environment
