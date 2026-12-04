@@ -303,7 +303,7 @@ ephemeral "random_password" "postgres" {
   special = false # safe inside SQL and connection URIs without escaping
 }
 
-resource "google_secret_manager_secret_version" "postgres_password" {
+resource "google_secret_manager_secret_version" "postgres_password_wo" {
   secret                 = google_secret_manager_secret.postgres_password.id
   secret_data_wo         = coalesce(var.postgres_db_password, ephemeral.random_password.postgres.result)
   secret_data_wo_version = var.postgres_db_password_version
@@ -323,7 +323,7 @@ resource "google_secret_manager_secret" "postgres_user" {
   depends_on = [google_project_service.secretmanager]
 }
 
-resource "google_secret_manager_secret_version" "postgres_user" {
+resource "google_secret_manager_secret_version" "postgres_user_wo" {
   secret                 = google_secret_manager_secret.postgres_user.id
   secret_data_wo         = var.postgres_db_user
   secret_data_wo_version = parseint(substr(md5(var.postgres_db_user), 0, 8), 16) # non-secret: version follows the value
@@ -342,7 +342,7 @@ resource "google_secret_manager_secret" "postgres_db" {
   depends_on = [google_project_service.secretmanager]
 }
 
-resource "google_secret_manager_secret_version" "postgres_db" {
+resource "google_secret_manager_secret_version" "postgres_db_wo" {
   secret                 = google_secret_manager_secret.postgres_db.id
   secret_data_wo         = var.postgres_db_name
   secret_data_wo_version = parseint(substr(md5(var.postgres_db_name), 0, 8), 16) # non-secret: version follows the value
@@ -361,7 +361,7 @@ resource "google_secret_manager_secret" "postgres_host" {
   depends_on = [google_project_service.secretmanager]
 }
 
-resource "google_secret_manager_secret_version" "postgres_host" {
+resource "google_secret_manager_secret_version" "postgres_host_wo" {
   secret                 = google_secret_manager_secret.postgres_host.id
   secret_data_wo         = google_compute_address.postgres_ip.address
   secret_data_wo_version = parseint(substr(md5(google_compute_address.postgres_ip.address), 0, 8), 16) # non-secret: version follows the value
@@ -385,13 +385,62 @@ resource "google_secret_manager_secret" "postgres_port" {
   depends_on = [google_project_service.secretmanager]
 }
 
-resource "google_secret_manager_secret_version" "postgres_port" {
+resource "google_secret_manager_secret_version" "postgres_port_wo" {
   secret                 = google_secret_manager_secret.postgres_port.id
   secret_data_wo         = tostring(var.postgres_port)
   secret_data_wo_version = parseint(substr(md5(tostring(var.postgres_port)), 0, 8), 16) # non-secret: version follows the value
 
   lifecycle {
     create_before_destroy = true
+  }
+}
+
+# =============================================================================
+# Migration from v4.x: the five stateful secret versions (secret_data) are forgotten,
+# not destroyed. Converting them in place would force replacement and destroy the old
+# versions; the *_wo resources above are created as new versions instead (same values
+# if the caller keeps passing the password). Old versions stay in Secret Manager until
+# the owner disables or destroys them after rotation. These blocks can be deleted once
+# every consumer has applied v5.
+# =============================================================================
+
+removed {
+  from = google_secret_manager_secret_version.postgres_password
+
+  lifecycle {
+    destroy = false
+  }
+}
+
+removed {
+  from = google_secret_manager_secret_version.postgres_user
+
+  lifecycle {
+    destroy = false
+  }
+}
+
+removed {
+  from = google_secret_manager_secret_version.postgres_db
+
+  lifecycle {
+    destroy = false
+  }
+}
+
+removed {
+  from = google_secret_manager_secret_version.postgres_host
+
+  lifecycle {
+    destroy = false
+  }
+}
+
+removed {
+  from = google_secret_manager_secret_version.postgres_port
+
+  lifecycle {
+    destroy = false
   }
 }
 
@@ -562,7 +611,7 @@ resource "google_compute_instance" "postgres" {
     google_compute_disk.postgres_data,
     # Secret version must exist before boot: startup script fetches the
     # password from Secret Manager via the VM SA (issue #99).
-    google_secret_manager_secret_version.postgres_password
+    google_secret_manager_secret_version.postgres_password_wo
   ]
 }
 

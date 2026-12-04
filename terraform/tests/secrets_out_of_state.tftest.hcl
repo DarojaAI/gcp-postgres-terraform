@@ -28,7 +28,7 @@ run "caller_supplied_password_never_lands_in_state" {
   }
 
   assert {
-    condition     = !strcontains(nonsensitive(jsonencode(google_secret_manager_secret_version.postgres_password)), "CANARY")
+    condition     = !strcontains(nonsensitive(jsonencode(google_secret_manager_secret_version.postgres_password_wo)), "CANARY")
     error_message = "caller password leaked into the secret version resource"
   }
 }
@@ -43,7 +43,7 @@ run "generated_password_is_not_in_state" {
   }
 
   assert {
-    condition     = google_secret_manager_secret_version.postgres_password.secret_data == null
+    condition     = google_secret_manager_secret_version.postgres_password_wo.secret_data == null
     error_message = "secret_data must stay null: the value is written only through secret_data_wo"
   }
 

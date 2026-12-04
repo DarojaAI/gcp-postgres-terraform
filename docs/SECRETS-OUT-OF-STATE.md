@@ -22,7 +22,7 @@ Between steps 1 and 2 new connections with the new password fail; plan rotations
 
 ## Migrating from v4.x
 
-- Upgrading replaces all five `google_secret_manager_secret_version` resources (new version created before the old one is destroyed). If the caller keeps passing the current password, its value is unchanged. If the caller stops passing it, a new password is generated and the VM syncs the role to it.
+- Upgrading creates five new `*_wo` secret versions and forgets the old ones with `removed` blocks (`destroy = false`): no version is destroyed, and the old versions stay enabled in Secret Manager until the owner disables or destroys them after rotation. If the caller keeps passing the current password, its value is unchanged. If the caller stops passing it, a new password is generated and the VM syncs the role to it. Later rotations replace the `*_wo` version (create-before-destroy), which is a destroy in the plan by design.
 - The VM `metadata_startup_script` changes (password-free, adds the sync timer): an in-place update, which stops and starts the VM once. Steps are sentinel-guarded so data is untouched. Check the plan shows `update in-place`, never `must be replaced`, for `google_compute_instance.postgres`.
 - State and its old object versions still hold the previous values: rotate every affected secret after cutover and purge old state versions (see the consumer's runbook).
 
