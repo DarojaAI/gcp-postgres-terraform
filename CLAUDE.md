@@ -69,38 +69,34 @@ IAM bootstrap (Step 3), and terraform plan/apply (Step 4).
 | `pre-commit.yml` | PR | Runs pre-commit hooks (fmt, validate, etc.) |
 | `terraform-plan.yml` | manual | Terraform plan (disabled on PRs — see commit 9ecd9d0) |
 | `terraform-apply.yml` | manual | Terraform apply |
-| `release-please.yml` | push to main | Release Please version PRs and tags |
+| `release.yml` | push to main | semantic-release (reusable from public-workflows v2.2.0): tag, GitHub release, VERSION bump PR |
 | `deploy-production.yml` | manual | Production deployment |
 | `validate-deployment.yml` | post-deploy | Smoke-test deployed instance |
 
 ## Release Process
 
-This project uses **Release Please** for automated semantic versioning based on conventional commits.
+Releases are cut by **semantic-release** (`.github/workflows/release.yml` -> `DarojaAI/public-workflows` reusable v2.2.0), configured in `.releaserc.json` (conventionalcommits preset). The next version is computed from commits since the last tag that is an ancestor of `main` (v4.4.1 today). `VERSION` is bumped by the workflow's own PR; `package.json` "version" is not used.
 
-### Conventional Commits
+| Commit | Release |
+|---|---|
+| `fix:` | patch |
+| `feat:` | minor |
+| `feat!:` / `fix!:` or a `BREAKING CHANGE:` footer | major |
+| `docs:`, `chore:`, `refactor:`, `test:`, `ci:` | none |
 
-Use these commit types to trigger version bumps:
-
-| Commit Type | Release Type | Example |
-|-------------|--------------|---------|
-| `fix:` | patch (1.29.0 → 1.29.1) | `fix: resolve connection timeout issue` |
-| `feat:` | minor (1.29.0 → 1.30.0) | `feat: add support for backup restoration` |
-| `feat!:` or `BREAKING CHANGE:` | major (1.29.0 → 2.0.0) | `feat!: change variable name from db_name to instance_name` |
-| `docs:`, `chore:`, `refactor:` | no release | `docs: update README with new examples` |
-
-### How It Works
-
-1. **Push to main/master** → Release Please analyzes commits and creates a PR with version changes
-2. **Merge the PR** → Release Please creates a `v{major}.{minor}.{patch}` tag
-3. **Tag push** → GitHub Release is automatically created with changelog
+Never delete or move release tags. The orphan tag `v4.5.0` (not an ancestor of `main`, pinned by wrapper v2.2.1) is ignored by the version computation; any release whose computed version is 4.5.0 fails ("Orphan tag v4.5.0 already exists"), which is why the v5 change must carry `feat!:` (squash subject) and a `BREAKING CHANGE:` footer. See docs/SECRETS-OUT-OF-STATE.md ("Release version").
 
 ### Check Current Version
 
 ```bash
 cat VERSION
-# or
-git describe --tags --abbrev=0
+git describe --tags --abbrev=0 main
 ```
+
+## Planned VM replacement (data safety)
+
+The Postgres VM is replaced (destroy-then-create) whenever the rendered startup script changes. The data disk survives: `google_compute_disk.postgres_data` has `prevent_destroy`, is an `attached_disk` (never auto-deleted), and `terraform/scripts/disk_guard.sh` refuses to format a disk that holds data. Never re-add `create_before_destroy` to the instance (#69). Runbook, backups and restore drill: [docs/SECRETS-OUT-OF-STATE.md](docs/SECRETS-OUT-OF-STATE.md). Tests: `pytest -q tests`, `bats tests/shell`, `terraform test`.
+
 ## Secrets out of state (NON-NEGOTIABLE)
 
 No secret value may land in Terraform state, plan or VM metadata. Secret Manager versions use `secret_data_wo` + `secret_data_wo_version` (never `secret_data`); generated passwords use `ephemeral "random_password"`; password variables are `ephemeral = true`; the VM startup script fetches the password from Secret Manager at boot (never templated in). Requires Terraform >= 1.11. `.github/scripts/check_secrets_out_of_state.py` enforces this in CI. Details and rotation: [docs/SECRETS-OUT-OF-STATE.md](docs/SECRETS-OUT-OF-STATE.md).

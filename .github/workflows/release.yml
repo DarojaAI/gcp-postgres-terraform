@@ -1,5 +1,7 @@
-# Source of truth: the "version" field in package.json.
-# semantic-release reads it directly; do not add a .release-please-manifest.json.
+
+# Versions come from git tags (semantic-release; package.json "version" is ignored and
+# stale). Config: .releaserc.json (conventionalcommits preset, so `feat!:` and a
+# `BREAKING CHANGE:` footer both cut a major). Do not add a release-please manifest.
 # The reusable workflow also maintains a VERSION file in the repo root.
 #
 name: Release

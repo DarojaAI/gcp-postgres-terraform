@@ -1,82 +1,32 @@
 # Release Process
 
-## Automated Release Workflow
+Releases are automated by **semantic-release** on every push to `main`
+(`.github/workflows/release.yml`, reusable workflow `DarojaAI/public-workflows` v2.2.0).
+Do not tag by hand and never delete tags.
 
-This repository uses automated releases triggered by VERSION file changes.
+## How the version is chosen
 
-### How It Works
+- Config: `.releaserc.json` (`conventionalcommits` preset, branch `main`, GitHub release plugin).
+- The last release is the newest `vX.Y.Z` tag that is an **ancestor of `main`** (today `v4.4.1`).
+- Commits since then decide the bump: `fix:` patch, `feat:` minor, `feat!:`/`fix!:` or a
+  `BREAKING CHANGE:` footer major. Squash merges keep the PR title as the subject: put the `!`
+  in the title and the footer in the PR body.
+- The reusable workflow then bumps `VERSION` through its own PR and updates `VERSIONS.md`.
 
-1. **Update VERSION file on main**
-   ```bash
-   echo "1.30" > VERSION
-   git add VERSION
-   git commit -m "chore: bump version to 1.30"
-   git push origin main
-   ```
+## The orphan tag v4.5.0
 
-2. **Auto-Trigger**
-   - `.github/workflows/release.yml` detects VERSION change
-   - Creates git tag: `v1.30`
-   - Generates GitHub Release with automatic release notes
-   - **Tag is created on main commit** (not feature branch)
+`v4.5.0` (1bd99b0) is not an ancestor of `main`, so semantic-release ignores it when finding
+the last release, but it still exists on the remote. Any release that computes 4.5.0 fails with
+"Orphan tag v4.5.0 already exists" (every run since 2026-08-30). Wrapper v2.2.1 pins that tag:
+**do not delete or move it**. The breaking change in v5 computes 5.0.0 and never touches 4.5.0.
+Verified with the pinned semantic-release 24.2.9 / commit-analyzer 13.0.1 /
+conventional-changelog-conventionalcommits 9.3.1 on a clone of `main` with all tags:
+no breaking commit -> 4.5.0 (collision); `feat!:` header alone -> 5.0.0; `BREAKING CHANGE:`
+footer -> 5.0.0.
 
-### Important Notes
+## Troubleshooting
 
-⚠️ **ALWAYS update VERSION on main, NEVER on feature branches**
-
-**Correct workflow:**
-```bash
-# On main
-git pull origin main
-echo "1.30" > VERSION
-git push origin main
-# → Workflow auto-creates v1.30 tag ✅
-```
-
-**Incorrect workflow:**
-```bash
-# On feature branch
-echo "1.30" > VERSION
-git push origin fix/my-feature
-# → Tag created on wrong branch ❌
-```
-
-### Manual Release (if needed)
-
-```bash
-# Ensure on main with latest changes
-git checkout main
-git pull origin main
-
-# Create tag
-git tag -a v1.30 -m "Release v1.30"
-git push origin v1.30
-
-# Create GitHub Release (optional, workflow will do this)
-gh release create v1.30 --generate-notes
-```
-
-### Troubleshooting
-
-**Tag points to wrong commit:**
-```bash
-# Delete wrong tag
-git tag -d v1.30
-git push origin :refs/tags/v1.30
-
-# Recreate on correct commit
-git checkout main
-git pull origin main
-echo "1.30" > VERSION
-git push origin main
-# Workflow will auto-create correct tag
-```
-
-**Workflow didn't trigger:**
-- Check `.github/workflows/release.yml` exists
-- Ensure VERSION file change was pushed to main
-- Check Actions tab for logs
-
----
-
-**Important:** Tags must always point to main commits, never feature branches. The automated workflow ensures this if you follow the process above.
+- "Orphan tag vX.Y.Z already exists": the computed version collides with an existing tag. Do not
+  delete it; land a commit that moves the computed version past it (for example a `BREAKING CHANGE:`
+  footer for a major) or ask the owner.
+- Release did not run: check the Actions tab for the Release workflow on `main`.
