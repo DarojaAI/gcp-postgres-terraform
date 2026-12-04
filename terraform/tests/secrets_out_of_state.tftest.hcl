@@ -33,8 +33,10 @@ run "caller_supplied_password_never_lands_in_state" {
   }
 }
 
+# plan-only: the test framework re-applies the previous run's ephemeral variable
+# during apply, which conflicts with leaving it unset here.
 run "generated_password_is_not_in_state" {
-  command = apply
+  command = plan
 
   variables {
     postgres_db_password = null # module generates it with the ephemeral random_password
