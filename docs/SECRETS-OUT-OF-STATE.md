@@ -125,12 +125,13 @@ Also prove the disk snapshot is usable: `gcloud compute disks create "$DISK-dril
    terraform show -json tfplan > plan.json
    python3 scripts/check_replacement_plan.py plan.json --allow-vm-replace
    ```
-2. Read [Expected plan lines](#expected-plan-lines). The gate must end with `0 blocking finding(s)`. Anything about the data disk, the backup bucket, snapshots, the IP or a secret container is a stop.
-3. Apply exactly that plan:
+2. Read [Expected plan lines](#expected-plan-lines). The gate is an allowlist: it must end with `0 blocking finding(s)`, and anything it does not know fails, so an empty or non-plan JSON fails too. Anything about the data disk, the backup bucket, snapshots, the IP or a secret container is a stop.
+3. **Confirm there is no unintended password rotation on this first apply.** The gate prints a `NOTE REMINDER` line because the password `_wo` version is created at cutover. The write-only value cannot be read from the plan, so check the inputs instead: the consumer must keep passing **the same `postgres_db_password`** it passes today and leave **`postgres_db_password_version` unchanged** (default `1`; never lower it). If the consumer stops passing the password (or passes a different one), the module generates or writes a new password, it becomes `latest`, and within about 30 seconds the sync service changes the database role's password: every client still holding the old one fails to reconnect. If you did not intend a rotation, fix the inputs and plan again. If you did, follow [Rotate the password](#rotate-the-password) ordering for the consumers.
+4. Apply exactly that plan:
    ```bash
    terraform apply tfplan
    ```
-4. Wait for boot. The startup script prints `[  OK  ] Started PostgreSQL Cluster <version>-main.` to the serial console when the cluster is up, and writes `/var/lib/postgres-setup/READY` at the very end:
+5. Wait for boot. The startup script prints `[  OK  ] Started PostgreSQL Cluster <version>-main.` to the serial console when the cluster is up, and writes `/var/lib/postgres-setup/READY` at the very end:
    ```bash
    gcloud compute instances get-serial-port-output "$INSTANCE" --zone "$ZONE" --project "$PROJECT" | grep -E 'Started PostgreSQL Cluster|disk-guard|COMPLETED SUCCESSFULLY'
    ```
@@ -319,6 +320,8 @@ For this module's resources in a consumer plan when moving from v4.x to v5.0.0 (
   # ...google_monitoring_alert_policy.postgres_disk_usage[0] will be updated in-place   (only if alert channels are set)
 Plan: 6 to add, 0 to change, 1 to destroy.   (changes = 0, 1 or 2 with the monitoring lines)
 ```
+
+The gate allows exactly these actions and fails on any other: the instance `["delete","create"]` (one, with `--allow-vm-replace`); `create` of the five `*_wo` versions; `forget` of the five old versions; `create` or `update` of the monitoring dashboard and alert policy; `update` of the snapshot policy; and `no-op` or `read` for everything else. `--allow-secret-version-delete` (rotation plans only) additionally allows replacing the **password** `_wo` version, never user, db, host or port. An in-place `update` of the instance is reported as a failure.
 
 These must **not** appear with any action: `google_compute_disk.postgres_data`, `google_storage_bucket.postgres_backups`, `google_compute_resource_policy.postgres_snapshot_policy`, `google_compute_disk_resource_policy_attachment.postgres_snapshots`, `google_compute_address.postgres_ip`, the five `google_secret_manager_secret.postgres_*`, and no `will be destroyed` except the instance. `scripts/check_replacement_plan.py` enforces exactly this list, and `tests/test_plan_gate.py` tests the gate.
 
