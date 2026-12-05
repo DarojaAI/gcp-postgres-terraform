@@ -189,7 +189,7 @@ EOF_BENV
     cat > /etc/cron.d/postgres-backup <<EOF_CRON
 SHELL=/bin/bash
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
-$BACKUP_SCHEDULE root set -a; . /etc/postgres-backup.env; set +a; /opt/postgres-backup/backup.sh backup >> /var/log/postgres-backup.log 2>&1
+$BACKUP_SCHEDULE root set -a; . /etc/postgres-backup.env; set +a; /opt/postgres-backup/backup.sh cron-run >> /var/log/postgres-backup.log 2>&1
 EOF_CRON
     chmod 0644 /etc/cron.d/postgres-backup
     echo "[$(date -Iseconds)] backup cron installed: $BACKUP_SCHEDULE -> gs://$BACKUP_BUCKET"

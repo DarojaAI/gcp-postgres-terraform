@@ -15,6 +15,7 @@
 #   backup      on-demand pg_dump + globals + row-count manifest to the backup bucket
 #               (pipes terraform/scripts/postgres-backup.sh to the VM; nothing is installed)
 #   latest      newest backups in the bucket with age (daily-backup confirmation)
+#   fresh       fail unless the newest dump is at most MAX_AGE_HOURS (default 26) old (part of preflight)
 #   counts F    exact row counts of DB_NAME into local file F (save before AND after)
 #   drill       restore the newest dump into a THROWAWAY database on the VM, compare counts, time it
 #   verify F    after the replacement: boot flags, disk label, cluster reuse, sync timer, role login
@@ -72,8 +73,12 @@ print("ok: postgres-data autoDelete=false")'
   ssh_cmd "sudo blkid -o export $DEV; echo; cat /mnt/postgres-data/pg_data/PG_VERSION; sudo -u postgres psql -p $PGPORT -Atc 'show data_directory'; sudo -u postgres psql -p $PGPORT -Atc 'select version()'"
   say "4/5 hand-edited cluster config (NOT carried over: /etc lives on the boot disk). Files listed were changed after setup:"
   ssh_cmd "sudo find /etc/postgresql -type f -newer /var/lib/postgres-setup/step-9-done 2>/dev/null; echo '(end of list)'; sudo grep -A14 'EAI Custom Configuration' /etc/postgresql/*/main/postgresql.conf"
-  say "5/5 newest backups"
+  say "5/5 newest backups, and freshness (newest dump must be at most ${MAX_AGE_HOURS:-26} hours old)"
   cmd_latest
+  if ! cmd_fresh; then
+    echo "FAIL: no fresh dump in gs://$BUCKET. Take one with '$0 backup' (old VMs have no daily cron), then run preflight again." >&2
+    return 1
+  fi
 }
 
 cmd_snapshot() {
@@ -104,6 +109,16 @@ cmd_latest() {
   need_bucket
   say "newest dumps for $DB_NAME (daily backups exist iff the newest is < ~26h old)"
   run gcloud storage ls -l "gs://$BUCKET/${BACKUP_PREFIX}_${DB_NAME}_*.dump"
+}
+
+cmd_fresh() { # check-fresh MAX_AGE_HOURS on the VM (script piped over ssh): non-zero if the newest dump is older
+  need_bucket
+  local max="${MAX_AGE_HOURS:-26}"
+  if [[ "$DRY_RUN" == "1" ]]; then
+    echo "DRY-RUN: gcloud compute ssh $INSTANCE ... --command '$(remote_backup_env) check-fresh $max' < $BACKUP_SCRIPT"
+  else
+    ssh_cmd "$(remote_backup_env) check-fresh $max" < "$BACKUP_SCRIPT"
+  fi
 }
 
 cmd_counts() {
@@ -149,8 +164,9 @@ case "${1:-}" in
   snapshot) cmd_snapshot ;;
   backup) cmd_backup ;;
   latest) cmd_latest ;;
+  fresh) cmd_fresh ;;
   counts) shift; cmd_counts "$@" ;;
   drill) cmd_drill ;;
   verify) shift; cmd_verify "$@" ;;
-  *) sed -n '2,27p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 2 ;;
+  *) sed -n '2,26p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac

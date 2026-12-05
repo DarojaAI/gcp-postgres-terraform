@@ -38,6 +38,7 @@ Other jobs: [Rotate the password](#rotate-the-password) · [Upgrade other consum
 - Explanations
   - [Why the replacement is data-safe](#why-the-replacement-is-data-safe)
   - [How backups work today](#how-backups-work-today)
+  - [Alert on a failed or missing backup](#alert-on-a-failed-or-missing-backup)
   - [Release version](#release-version)
   - [Secrets out of state: what changed](#secrets-out-of-state-what-changed)
 - Reference
@@ -68,9 +69,9 @@ Whether a dev instance exists could not be checked from the PR session (no cloud
 
 **You need:** `gcloud` logged in with access to the VM (IAP ssh if there is no external IP: add `IAP=1`), `roles/compute.storageAdmin` or equivalent for snapshots, read access to the backup bucket.
 
-1. Read-only checks. Stop if it prints `FAIL`:
+1. Read-only checks. Stop if it prints `FAIL`. The last check is a **backup freshness gate**: the newest dump in the bucket must be at most `MAX_AGE_HOURS` (default 26) old, otherwise preflight ends with `FAIL`. A VM that predates v5 has no daily dump, so on it take one first (`scripts/pg-replacement.sh backup`, step 3) and then run preflight:
    ```bash
-   scripts/pg-replacement.sh preflight
+   scripts/pg-replacement.sh preflight     # same check alone: scripts/pg-replacement.sh fresh
    ```
 2. Confirm which backups exist (see [How backups work today](#how-backups-work-today): on the old VM there is no daily dump, only disk snapshots):
    ```bash
@@ -241,10 +242,31 @@ Checked in the code on 2026-12-04:
 - **Disk snapshots exist.** `google_compute_resource_policy.postgres_snapshot_policy` takes a daily snapshot at 02:00 UTC and keeps `snapshot_retention_days`. Confirm with the `gcloud compute snapshots list` command in [Before the window](#before-the-window).
 - **Daily `pg_dump` backups did not exist.** The README promised `terraform/scripts/backup.sh`, which is not in the repo, and `enable_backups` and `backup_schedule` were unused. The old init step only installed pgBackRest with an S3-type repository, no stanza and no cron.
 - **v5.0.0 installs real dumps.** With `enable_backups = true` (default) the startup script writes `/opt/postgres-backup/backup.sh` and a cron entry for `backup_schedule` (default `0 2 * * *`), logging to `/var/log/postgres-backup.log`. Each run uploads `pgbackup_<db>_<time>.dump`, `.globals.sql` (roles without passwords) and `.counts.tsv`, and checks size and md5 after upload.
+- **Dumps never touch the boot disk.** The work directory defaults to `/mnt/postgres-data/backup-work` on the data disk (created `0700`, owned by `postgres`; each run uses a private `0700` subdirectory; the script refuses to run if the data disk is not mounted). Dump files are never world-readable, including in the restore drill. The dump competes with the database for space on that disk: it needs about twice the database size free, and the script stops with a clear message otherwise. Uploads stay create-only (`ifGenerationMatch=0`).
+- **Failed runs are loud.** Cron runs `backup.sh cron-run`. On failure it prints `POSTGRES_BACKUP_FAILED db=... bucket=... exit=...` to `/var/log/postgres-backup.log`, to syslog/journal (`logger -p user.crit -t postgres-backup`) and to the serial console. See [Alert on a failed or missing backup](#alert-on-a-failed-or-missing-backup).
 - **Old VMs have no script**, which is why `pg-replacement.sh backup` pipes the script over ssh.
 - Objects older than `backup_retention_days` are deleted by the bucket lifecycle rule; on-demand snapshots are not covered by the schedule's retention and stay until you delete them.
 
 `cli/backup.py` (restored in 61d723c) already expects `/opt/postgres-backup/backup.sh` and a `gs://` line in its output, which the new script provides; its fallback file name and restore hint still say `.sql.gz`.
+
+## Alert on a failed or missing backup
+
+Two signals, because a cron job that never starts logs nothing:
+
+1. **Failure marker (log-based alert).** Match the text `POSTGRES_BACKUP_FAILED`. The line reaches Cloud Logging only if the owner has enabled a collector; **this module does not enable one**, so check which applies before relying on it:
+   - serial console: set instance or project metadata `serial-port-logging-enable=TRUE`; the line appears in log `compute.googleapis.com/serial_port_1_output`;
+   - journal or syslog: appears in Cloud Logging only when the Ops Agent (or another collector) ships `/var/log/syslog` or the journal.
+
+   Example log-based metric and alert (adapt the filter to the collector you enabled):
+   ```bash
+   gcloud logging metrics create postgres_backup_failed --project "$PROJECT" \
+     --description "pg_dump cron failed on the Postgres VM" \
+     --log-filter 'resource.type="gce_instance" AND textPayload:"POSTGRES_BACKUP_FAILED"'
+   ```
+   Then create an alerting policy on that metric (count > 0 over 5 minutes) with the owner's notification channel.
+2. **Freshness (catches "cron never ran", a dead VM, or a collector that is not wired).** Run `scripts/pg-replacement.sh fresh` (or `postgres-backup.sh check-fresh 26` on the VM, or from any scheduler with read access to the bucket). It exits non-zero and prints `POSTGRES_BACKUP_STALE` when the newest dump is older than the limit. It is also part of `preflight`, so a replacement cannot start on a stale backup.
+
+Without the metric or the scheduler, a failed backup is visible only in `/var/log/postgres-backup.log` on the VM.
 
 ## Release version
 
@@ -306,7 +328,7 @@ These must **not** appear with any action: `google_compute_disk.postgres_data`, 
 | `terraform/scripts/postgres_init.sh` | startup template: guard, cluster adopt, idempotent role and database, sync service, backup cron |
 | `terraform/scripts/disk_guard.sh` | disk and data-directory decisions (embedded into the script) |
 | `terraform/scripts/postgres-sync-password.sh`, `pg_scram_verifier.py` | password sync from Secret Manager |
-| `terraform/scripts/postgres-backup.sh` | `backup`, `counts`, `latest`, `drill` (cron on the VM, or piped over ssh) |
+| `terraform/scripts/postgres-backup.sh` | `backup`, `cron-run`, `counts`, `latest`, `check-fresh`, `drill` (cron on the VM, or piped over ssh) |
 | `scripts/pg-replacement.sh` | owner commands used in this runbook |
 | `scripts/check_replacement_plan.py` | plan gate |
 | `.releaserc.json` | semantic-release configuration |

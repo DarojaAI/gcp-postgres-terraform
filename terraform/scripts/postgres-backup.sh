@@ -10,20 +10,27 @@
 #            verified with pg_restore --list, uploaded to gs://BUCKET and re-checked (size, md5)
 #   counts   print "schema.table<TAB>exact_count" for DB_NAME (sorted)
 #   latest   list the newest backups in the bucket with age
+#   check-fresh H  exit non-zero (and print POSTGRES_BACKUP_STALE) unless the newest dump in the
+#            bucket is at most H hours old (runbook preflight; usable from any cron/monitor)
+#   cron-run run `backup` as cron does; on failure log POSTGRES_BACKUP_FAILED to the journal and
+#            the serial console so a log-based alert can match it (docs/SECRETS-OUT-OF-STATE.md)
 #   drill    restore the newest (or DUMP_OBJECT) dump into a THROWAWAY database
 #            restore_drill_<ts> on this server, compare row counts, record timings, drop it
 #
 # Env: BACKUP_BUCKET (required except counts), DB_NAME (default postgres), PGPORT (5432),
-#      BACKUP_PREFIX (pgbackup), WORK_DIR (/var/tmp), DUMP_OBJECT, KEEP_DRILL_DB=1, MAX_AGE_HOURS.
+#      BACKUP_PREFIX (pgbackup), WORK_DIR (default /mnt/postgres-data/backup-work on the DATA disk:
+#      the 20 GB boot disk must never hold a dump), DUMP_OBJECT, KEEP_DRILL_DB=1, MAX_AGE_HOURS.
 # Uploads use the VM service account (roles/storage.objectCreator + objectViewer) through
 # the JSON API: no gcloud CLI needed on the VM. Not a Terraform template: plain `$`.
 # =============================================================================
 set -euo pipefail
+umask 077
 
+DATA_MOUNT="${DATA_MOUNT:-/mnt/postgres-data}"
 DB_NAME="${DB_NAME:-postgres}"
 PGPORT="${PGPORT:-5432}"
 BACKUP_PREFIX="${BACKUP_PREFIX:-pgbackup}"
-WORK_DIR="${WORK_DIR:-/var/tmp}"
+WORK_DIR="${WORK_DIR:-$DATA_MOUNT/backup-work}"
 BUCKET="${BACKUP_BUCKET:-}"
 
 log() { echo "[$(date -u +%FT%TZ)] postgres-backup: $*" >&2; }
@@ -69,14 +76,36 @@ need_bucket() { [[ -n "$BUCKET" ]] || die "BACKUP_BUCKET is required"; }
 
 free_kb() { df -Pk "$1" | awk 'NR==2{print $4}'; }
 
+# Work directory for dumps: on the data disk, 0700, owned by postgres. Refuses to fall back to the
+# boot disk (default location only: an explicit WORK_DIR is the caller's decision).
+prepare_work_dir() {
+  if [[ "$WORK_DIR" == "$DATA_MOUNT/backup-work" ]] && ! mountpoint -q "$DATA_MOUNT"; then
+    die "$DATA_MOUNT is not a mount point: refusing to write a dump to the boot disk (set WORK_DIR to override)"
+  fi
+  mkdir -p "$WORK_DIR"
+  if [[ "$(id -u)" == "0" ]]; then chown postgres:postgres "$WORK_DIR"; fi
+  chmod 0700 "$WORK_DIR"
+}
+
+# Private temp dir inside WORK_DIR, readable only by postgres (and root).
+private_tmpdir() { # prefix
+  local d
+  prepare_work_dir
+  d="$(mktemp -d "$WORK_DIR/$1.XXXXXX")"
+  if [[ "$(id -u)" == "0" ]]; then chown postgres:postgres "$d"; fi
+  chmod 0700 "$d"
+  echo "$d"
+}
+
 cmd_backup() {
   need_bucket
   local ts base dir size_bytes
   ts="$(date -u +%Y-%m-%dT%H-%M-%SZ)"
   base="${BACKUP_PREFIX}_${DB_NAME}_${ts}"
   size_bytes="$(psql_pg -d "$DB_NAME" -c "select pg_database_size(current_database())")"
-  [[ "$(free_kb "$WORK_DIR")" -gt $(( size_bytes / 1024 )) ]] || die "not enough free space in $WORK_DIR for a dump of ~$size_bytes bytes (set WORK_DIR)"
-  dir="$(mktemp -d "$WORK_DIR/pgbackup.XXXXXX")"
+  prepare_work_dir
+  [[ "$(free_kb "$WORK_DIR")" -gt $(( size_bytes / 1024 * 2 )) ]] || die "not enough free space in $WORK_DIR for a dump of ~$size_bytes bytes (the data disk also holds the database; need ~2x)"
+  dir="$(private_tmpdir pgbackup)"
   # shellcheck disable=SC2064  # expand now: $dir is function-scoped by the time the trap fires
   trap "rm -rf '$dir'" EXIT
   log "dumping $DB_NAME (db size $size_bytes bytes) to $dir"
@@ -124,6 +153,33 @@ if max_age is not None:
 ' "${MAX_AGE_HOURS:-}"
 }
 
+# Newest dump must be at most MAX hours old. Exit 1 with a greppable marker otherwise.
+cmd_check_fresh() {
+  local max="${1:-${MAX_AGE_HOURS:-}}"
+  [[ "$max" =~ ^[0-9]+([.][0-9]+)?$ ]] || die "usage: postgres-backup.sh check-fresh MAX_AGE_HOURS (a number)"
+  if MAX_AGE_HOURS="$max" cmd_latest; then
+    echo "BACKUP_FRESH_OK newest dump is at most $max hours old"
+  else
+    echo "POSTGRES_BACKUP_STALE no dump newer than $max hours in gs://$BUCKET (prefix ${BACKUP_PREFIX}_${DB_NAME}_)" >&2
+    return 1
+  fi
+}
+
+# What cron runs. A re-exec (not a subshell) so `set -e` stays in force inside `backup`.
+# On failure: one marker line to the journal (priority crit) and to the serial console, which is
+# what a log-based alert matches. Exit status is passed through.
+cmd_cron_run() {
+  local rc=0 msg
+  bash "${BASH_SOURCE[0]}" backup || rc=$?
+  if [[ "$rc" != 0 ]]; then
+    msg="POSTGRES_BACKUP_FAILED db=$DB_NAME bucket=${BUCKET:-unset} exit=$rc host=$(hostname) time=$(date -u +%FT%TZ)"
+    echo "$msg" >&2
+    logger -p user.crit -t postgres-backup "$msg" 2>/dev/null || true
+    { echo "$msg" > /dev/ttyS0; } 2>/dev/null || true
+  fi
+  return "$rc"
+}
+
 cmd_drill() {
   need_bucket
   local obj base dir drill t0 t1 t2 t3 size
@@ -140,9 +196,12 @@ print(items[-1]["name"] if items else "")')"
   drill="restore_drill_$(date -u +%Y%m%dT%H%M%SZ)"
   [[ "$drill" =~ ^restore_drill_[0-9TZ]+$ ]] || die "internal: bad drill db name"
   size="$(gcs_meta "$obj" | python3 -c 'import json,sys;print(json.load(sys.stdin)["size"])')"
+  prepare_work_dir
+  # The work dir and the data directory are normally the same disk: the downloaded dump (1x) and
+  # the throwaway restore (~6x) must fit together.
   [[ "$(free_kb "$WORK_DIR")" -gt $(( size * 2 / 1024 )) ]] || die "not enough free space in $WORK_DIR for the dump"
-  [[ "$(free_kb "$(as_pg psql -p "$PGPORT" -X -At -c 'show data_directory')")" -gt $(( size * 6 / 1024 )) ]] || die "not enough free space on the data disk for a throwaway restore (needs ~6x dump size); run the drill on a scratch instance instead"
-  dir="$(mktemp -d "$WORK_DIR/pgdrill.XXXXXX")"
+  [[ "$(free_kb "$(as_pg psql -p "$PGPORT" -X -At -c 'show data_directory')")" -gt $(( size * 8 / 1024 )) ]] || die "not enough free space on the data disk for a throwaway restore (needs ~8x dump size); run the drill on a scratch instance instead"
+  dir="$(private_tmpdir pgdrill)"
   # shellcheck disable=SC2064  # expand now: $dir is function-scoped by the time the trap fires
   trap "rm -rf '$dir'" EXIT
   log "drill: restoring $obj ($size bytes) into throwaway database $drill"
@@ -150,7 +209,10 @@ print(items[-1]["name"] if items else "")')"
   gcs_download "$obj" "$dir/x.dump"
   gcs_download "$base.counts.tsv" "$dir/expected.tsv"
   t1=$(date +%s)
-  chmod 755 "$dir"; chmod 644 "$dir"/*
+  # The dump stays private: the dir is 0700 and the files are owned by postgres (which runs
+  # pg_restore); nothing is made world-readable.
+  if [[ "$(id -u)" == "0" ]]; then chown postgres:postgres "$dir"/*; fi
+  chmod 0600 "$dir"/*
   as_pg createdb -p "$PGPORT" "$drill"
   as_pg pg_restore -p "$PGPORT" --exit-on-error --no-owner -j 2 -d "$drill" "$dir/x.dump"
   t2=$(date +%s)
@@ -184,6 +246,8 @@ case "${1:-backup}" in
   backup) cmd_backup ;;
   counts) cmd_counts ;;
   latest) cmd_latest ;;
+  check-fresh) shift; cmd_check_fresh "$@" ;;
+  cron-run) cmd_cron_run ;;
   drill) cmd_drill ;;
-  *) die "usage: postgres-backup.sh backup|counts|latest|drill" ;;
+  *) die "usage: postgres-backup.sh backup|counts|latest|check-fresh MAX_AGE_HOURS|cron-run|drill" ;;
 esac
