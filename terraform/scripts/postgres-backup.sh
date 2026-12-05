@@ -75,6 +75,24 @@ row_counts() { # db -> sorted TSV
 need_bucket() { [[ -n "$BUCKET" ]] || die "BACKUP_BUCKET is required"; }
 
 free_kb() { df -Pk "$1" | awk 'NR==2{print $4}'; }
+total_kb() { df -Pk "$1" | awk 'NR==2{print $2}'; }
+
+# The work dir shares the disk with the database: after writing NEED_KB more, at least 20% of the
+# filesystem must stay free, or the database itself could run out of space. Returns non-zero if not.
+floor_ok() { # dir need_kb
+  local free total
+  free="$(free_kb "$1")"; total="$(total_kb "$1")"
+  [[ $(( free - $2 )) -ge $(( total / 5 )) ]]
+}
+
+# Orphans of a SIGKILL, OOM or reboot mid-run: private temp dirs older than 24h. Only direct
+# children of WORK_DIR named pgbackup.* / pgdrill.*, and only real directories (-type d does not
+# match, and find does not follow, symlinks).
+sweep_orphans() {
+  [[ -n "$WORK_DIR" && "$WORK_DIR" != "/" && -d "$WORK_DIR" ]] || return 0
+  find "$WORK_DIR" -mindepth 1 -maxdepth 1 -type d \( -name 'pgbackup.*' -o -name 'pgdrill.*' \) -mmin +1440 \
+    -exec rm -rf -- {} + 2>/dev/null || true
+}
 
 # Work directory for dumps: on the data disk, 0700, owned by postgres. Refuses to fall back to the
 # boot disk (default location only: an explicit WORK_DIR is the caller's decision).
@@ -85,6 +103,7 @@ prepare_work_dir() {
   mkdir -p "$WORK_DIR"
   if [[ "$(id -u)" == "0" ]]; then chown postgres:postgres "$WORK_DIR"; fi
   chmod 0700 "$WORK_DIR"
+  sweep_orphans
 }
 
 # Private temp dir inside WORK_DIR, readable only by postgres (and root).
@@ -105,6 +124,7 @@ cmd_backup() {
   size_bytes="$(psql_pg -d "$DB_NAME" -c "select pg_database_size(current_database())")"
   prepare_work_dir
   [[ "$(free_kb "$WORK_DIR")" -gt $(( size_bytes / 1024 * 2 )) ]] || die "not enough free space in $WORK_DIR for a dump of ~$size_bytes bytes (the data disk also holds the database; need ~2x)"
+  floor_ok "$WORK_DIR" $(( size_bytes / 1024 )) || die "a ${size_bytes}-byte dump would leave less than 20% of the filesystem under $WORK_DIR free (the database shares it): skipping this backup. Free space or grow the disk"
   dir="$(private_tmpdir pgbackup)"
   # shellcheck disable=SC2064  # expand now: $dir is function-scoped by the time the trap fires
   trap "rm -rf '$dir'" EXIT
@@ -201,6 +221,7 @@ print(items[-1]["name"] if items else "")')"
   # the throwaway restore (~6x) must fit together.
   [[ "$(free_kb "$WORK_DIR")" -gt $(( size * 2 / 1024 )) ]] || die "not enough free space in $WORK_DIR for the dump"
   [[ "$(free_kb "$(as_pg psql -p "$PGPORT" -X -At -c 'show data_directory')")" -gt $(( size * 8 / 1024 )) ]] || die "not enough free space on the data disk for a throwaway restore (needs ~8x dump size); run the drill on a scratch instance instead"
+  floor_ok "$WORK_DIR" $(( size * 8 / 1024 )) || die "the throwaway restore would leave less than 20% of the filesystem free (the database shares it); run the drill on a scratch instance instead"
   dir="$(private_tmpdir pgdrill)"
   # shellcheck disable=SC2064  # expand now: $dir is function-scoped by the time the trap fires
   trap "rm -rf '$dir'" EXIT
