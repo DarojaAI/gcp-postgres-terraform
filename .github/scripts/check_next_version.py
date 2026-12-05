@@ -27,7 +27,8 @@ LEVELS = {"major": 3, "minor": 2, "patch": 1}
 
 def bump_for(message):
     """major / minor / patch / None for one commit message."""
-    header = message.splitlines()[0] if message.strip() else ""
+    message = message.strip()
+    header = message.splitlines()[0] if message else ""
     m = HEADER.match(header)
     if BREAKING.search(message) or (m and m.group("bang")):
         return "major"
@@ -66,7 +67,8 @@ def last_release_tag():
 def main():
     tag, last = last_release_tag()
     rng = f"{tag}..HEAD" if tag else "HEAD"
-    messages = [m for m in git("log", "--format=%B%x00", rng).split("\x00") if m.strip()]
+    # After the NUL split every message but the first starts with "\n": strip before use.
+    messages = [m.strip() for m in git("log", "--format=%B%x00", rng).split("\x00") if m.strip()]
     title = os.environ.get("PR_TITLE", "")
     if title:
         messages.append(title + "\n\n" + os.environ.get("PR_BODY", ""))

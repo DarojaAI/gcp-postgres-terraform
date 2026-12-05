@@ -75,3 +75,25 @@ def test_patch_release_is_fine(tmp_path):
     repo = _repo(tmp_path)
     _git(repo, "commit", "-q", "--allow-empty", "-m", "fix: bug")
     assert _run(repo).returncode == 0
+
+
+def test_every_commit_counts_not_only_the_newest(tmp_path):
+    # tags v4.4.1 + v5.0.0 (on main), then feat then fix: semantic-release says 5.1.0
+    _git(tmp_path, "init", "-q", "-b", "main")
+    _git(tmp_path, "commit", "-q", "--allow-empty", "-m", "chore: init")
+    _git(tmp_path, "tag", "v4.4.1")
+    _git(tmp_path, "commit", "-q", "--allow-empty", "-m", "feat!: big")
+    _git(tmp_path, "tag", "v5.0.0")
+    _git(tmp_path, "commit", "-q", "--allow-empty", "-m", "feat: more")
+    _git(tmp_path, "commit", "-q", "--allow-empty", "-m", "fix: y")
+    r = _run(tmp_path)
+    assert r.returncode == 0 and "next version would be 5.1.0" in r.stdout
+    assert "commits considered: 2" in r.stdout
+
+
+def test_older_feat_is_not_hidden_by_a_newer_docs_commit(tmp_path):
+    repo = _repo(tmp_path)
+    _git(repo, "commit", "-q", "--allow-empty", "-m", "feat: x")
+    _git(repo, "commit", "-q", "--allow-empty", "-m", "docs: y")
+    r = _run(repo)  # 4.5.0 collides with the orphan tag
+    assert r.returncode == 1 and "4.5.0" in r.stderr
