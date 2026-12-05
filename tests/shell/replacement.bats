@@ -207,3 +207,135 @@ PY
   run "$BATS_TEST_DIRNAME/../../scripts/pg-replacement.sh" bogus
   [ "$status" -eq 2 ]
 }
+
+# ---- pg_initdb_marker_state ---------------------------------------------------------------
+
+@test "initdb marker: none without a marker, even for a populated directory" {
+  d="$T/pg"; mkdir -p "$d/base/16384"; touch "$d/PG_VERSION"
+  [ "$(pg_initdb_marker_state "$d" "$T/marker")" = none ]
+}
+
+@test "initdb marker: empty when the marker exists and the directory is missing or empty" {
+  touch "$T/marker"
+  [ "$(pg_initdb_marker_state "$T/pg" "$T/marker")" = empty ]
+  mkdir "$T/pg"; [ "$(pg_initdb_marker_state "$T/pg" "$T/marker")" = empty ]
+}
+
+@test "initdb marker: partial only for what initdb creates" {
+  touch "$T/marker"; d="$T/pg"
+  mkdir -p "$d/base/1" "$d/global" "$d/pg_wal"; echo 15 > "$d/PG_VERSION"; touch "$d/postgresql.conf"
+  [ "$(pg_initdb_marker_state "$d" "$T/marker")" = partial ]
+  mkdir -p "$d/base/4" "$d/base/5"
+  [ "$(pg_initdb_marker_state "$d" "$T/marker")" = partial ]
+}
+
+@test "initdb marker: foreign for a user database, an unknown file or a started server" {
+  touch "$T/marker"; d="$T/pg"
+  mkdir -p "$d/base/1"; echo 15 > "$d/PG_VERSION"
+  mkdir "$d/base/16384"
+  [ "$(pg_initdb_marker_state "$d" "$T/marker")" = foreign ]
+  rmdir "$d/base/16384"; touch "$d/precious.txt"
+  [ "$(pg_initdb_marker_state "$d" "$T/marker")" = foreign ]
+  rm "$d/precious.txt"; touch "$d/postmaster.pid"
+  [ "$(pg_initdb_marker_state "$d" "$T/marker")" = foreign ]
+}
+
+# ---- setup_cluster (step 7 of postgres_init.sh) with stubbed pg_* tools ---------------------
+
+# Extract setup_cluster from the rendered startup script and run it in a subshell with fake
+# /etc/postgresql, fake pg_createcluster / pg_dropcluster, and chown disabled.
+run_setup_cluster() {
+  python3 "$BATS_TEST_DIRNAME/render_init.py" "$T/init.sh"
+  awk '/^setup_cluster\(\) \{/,/^\}/' "$T/init.sh" > "$T/setup_cluster.fn"
+  cat > "$T/harness.sh" <<HARNESS
+set -Eeuo pipefail
+source "$LIB"
+export PG_CONF_ROOT="$T/etc-postgresql"
+POSTGRES_VERSION=15
+MOUNT_POINT="$T/mnt"
+PG_DATA_DIR="\$MOUNT_POINT/pg_data"
+SENTINEL_DIR="$T/sentinel"
+mkdir -p "\$SENTINEL_DIR" "\$MOUNT_POINT"
+chown() { :; }
+pg_createcluster() { # V main -d DIR : fake initdb
+  echo "\$*" >> "$T/createcluster.calls"
+  mkdir -p "\$PG_CONF_ROOT/\$1/main" "\$4/base/1" "\$4/global"
+  echo "\$1" > "\$4/PG_VERSION"
+  echo "data_directory = '\$4'" > "\$PG_CONF_ROOT/\$1/main/postgresql.conf"
+}
+pg_dropcluster() { echo "\$*" >> "$T/dropcluster.calls"; rm -rf "\$PG_CONF_ROOT/\$1/main" "\$PG_DATA_DIR"; }
+source "$T/setup_cluster.fn"
+$1
+setup_cluster
+HARNESS
+  run bash "$T/harness.sh"
+}
+
+@test "setup_cluster: fresh disk runs initdb once, writes then removes the marker" {
+  run_setup_cluster ""
+  [ "$status" -eq 0 ]
+  [ "$(wc -l < "$T/createcluster.calls")" -eq 1 ]
+  [ ! -e "$T/mnt/.pg-initdb-in-progress" ]
+  [ "$(cat "$T/sentinel/cluster-origin")" = fresh ]
+}
+
+@test "setup_cluster: existing cluster, conf pointing elsewhere: repaired with sed, no initdb, exit 0" {
+  mkdir -p "$T/mnt/pg_data/base/16384" "$T/etc-postgresql/15/main"
+  echo 15 > "$T/mnt/pg_data/PG_VERSION"; echo precious > "$T/mnt/pg_data/base/16384/data"
+  echo "data_directory = '/var/lib/postgresql/15/main'" > "$T/etc-postgresql/15/main/postgresql.conf"
+  run_setup_cluster ""
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"Repairing data_directory"* ]]
+  grep -q "^data_directory = '$T/mnt/pg_data'" "$T/etc-postgresql/15/main/postgresql.conf"
+  [ ! -e "$T/createcluster.calls" ]
+  [ "$(cat "$T/mnt/pg_data/base/16384/data")" = precious ]
+  [ "$(cat "$T/sentinel/cluster-origin")" = reuse ]
+  # idempotent: a second run changes nothing and does not repair again
+  run bash "$T/harness.sh"
+  [ "$status" -eq 0 ]
+  [[ "$output" != *"Repairing data_directory"* ]]
+}
+
+@test "setup_cluster: version mismatch and foreign data still refuse (4), nothing touched" {
+  mkdir -p "$T/mnt/pg_data"; echo 14 > "$T/mnt/pg_data/PG_VERSION"
+  run_setup_cluster ""
+  [ "$status" -eq 4 ]
+  [ "$(cat "$T/mnt/pg_data/PG_VERSION")" = 14 ]
+  rm "$T/mnt/pg_data/PG_VERSION"; echo x > "$T/mnt/pg_data/stray"
+  run bash "$T/harness.sh"
+  [ "$status" -eq 4 ]
+  [ -f "$T/mnt/pg_data/stray" ]
+  [ ! -e "$T/createcluster.calls" ]
+}
+
+@test "setup_cluster: interrupted initdb (marker + partial dir + stale conf) is moved aside and retried" {
+  mkdir -p "$T/mnt/pg_data/base/1" "$T/mnt/pg_data/global" "$T/etc-postgresql/15/main"
+  echo 15 > "$T/mnt/pg_data/PG_VERSION"; touch "$T/mnt/.pg-initdb-in-progress"
+  echo "data_directory = '$T/mnt/pg_data'" > "$T/etc-postgresql/15/main/postgresql.conf"
+  run_setup_cluster ""
+  [ "$status" -eq 0 ]
+  ls -d "$T"/mnt/pg_data.incomplete-initdb.* >/dev/null
+  [ "$(wc -l < "$T/createcluster.calls")" -eq 1 ]
+  [ -f "$T/mnt/pg_data/PG_VERSION" ]
+  [ ! -e "$T/mnt/.pg-initdb-in-progress" ]
+  [ "$(cat "$T/sentinel/cluster-origin")" = fresh ]
+}
+
+@test "setup_cluster: marker but a disk that holds real data (user database): refuse (4), nothing moved" {
+  mkdir -p "$T/mnt/pg_data/base/1" "$T/mnt/pg_data/base/16384" "$T/etc-postgresql/15/main"
+  echo 15 > "$T/mnt/pg_data/PG_VERSION"; touch "$T/mnt/.pg-initdb-in-progress"
+  run_setup_cluster ""
+  [ "$status" -eq 4 ]
+  [ -d "$T/mnt/pg_data/base/16384" ]
+  ! ls -d "$T"/mnt/pg_data.incomplete-initdb.* 2>/dev/null
+  [ ! -e "$T/createcluster.calls" ]
+}
+
+@test "setup_cluster: without a marker a populated directory is adopted, never wiped (PG_VERSION only)" {
+  mkdir -p "$T/mnt/pg_data/base/1" "$T/mnt/pg_data/global"; echo 15 > "$T/mnt/pg_data/PG_VERSION"
+  run_setup_cluster ""
+  [ "$status" -eq 0 ]
+  [ "$(cat "$T/sentinel/cluster-origin")" = reuse ]
+  ! ls -d "$T"/mnt/pg_data.incomplete-initdb.* 2>/dev/null
+  [ ! -e "$T/dropcluster.calls" ]
+}

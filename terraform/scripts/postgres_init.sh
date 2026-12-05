@@ -279,7 +279,36 @@ fi
 #           boot-disk location, then its data_directory is pointed at the existing data.
 # anything else (other major version, unknown files) -> abort loudly.
 setup_cluster() {
-  local state conf="/etc/postgresql/$POSTGRES_VERSION/main/postgresql.conf" default_dir="/var/lib/postgresql/$POSTGRES_VERSION/main"
+  local state interrupted
+  local conf="$${PG_CONF_ROOT:-/etc/postgresql}/$POSTGRES_VERSION/main/postgresql.conf"
+  local default_dir="/var/lib/postgresql/$POSTGRES_VERSION/main"
+  local marker="$MOUNT_POINT/.pg-initdb-in-progress"
+
+  # An interrupted initdb (this script died or the VM was reset mid-initdb) can leave a partial
+  # data directory, even a PG_VERSION, that would otherwise look like a cluster to adopt. The
+  # marker is written on the data disk only when the directory was empty, and removed when
+  # initdb succeeded; see pg_initdb_marker_state in disk_guard.sh.
+  interrupted="$(pg_initdb_marker_state "$PG_DATA_DIR" "$marker")"
+  case "$interrupted" in
+    foreign)
+      echo "ERROR: $marker exists (an initdb was interrupted) but $PG_DATA_DIR holds more than initdb creates; refusing to touch it." >&2
+      exit 4 ;;
+    partial|empty)
+      echo "Interrupted initdb detected ($interrupted): retrying on a disk that was empty when initdb started."
+      if [[ "$interrupted" == "partial" ]]; then
+        # Move aside, never delete: the evidence stays on the disk for the owner.
+        mv "$PG_DATA_DIR" "$MOUNT_POINT/pg_data.incomplete-initdb.$(date +%Y%m%dT%H%M%S)"
+      fi
+      if [[ -f "$conf" ]]; then
+        # pg_createcluster ran before the interruption: drop its config so it is created again.
+        # Only if it points at this directory (our own fresh cluster), never anything else.
+        grep -q "^data_directory = '$PG_DATA_DIR'" "$conf" || { echo "ERROR: $conf does not point at $PG_DATA_DIR; refusing to drop it." >&2; exit 4; }
+        mkdir -p "$PG_DATA_DIR"
+        pg_dropcluster "$POSTGRES_VERSION" main
+      fi
+      rm -f "$marker" ;;
+  esac
+
   state="$(pg_data_state "$PG_DATA_DIR" "$POSTGRES_VERSION")"
   echo "[$(date -Iseconds)] data directory state: $state ($PG_DATA_DIR)"
   case "$state" in
@@ -301,11 +330,25 @@ setup_cluster() {
     echo "Cluster config already present: $conf"
   elif [[ "$state" == "fresh" ]]; then
     echo "Creating a new cluster in $PG_DATA_DIR"
+    echo "initdb started $(date -Iseconds) for PostgreSQL $POSTGRES_VERSION on an empty $PG_DATA_DIR" > "$marker"
+    sync
     pg_createcluster "$POSTGRES_VERSION" main -d "$PG_DATA_DIR"
+    rm -f "$marker"
+    sync
   else
     echo "Adopting the existing cluster in $PG_DATA_DIR (no initdb)"
     pg_createcluster "$POSTGRES_VERSION" main -d "$default_dir"
     sed -i "s|^data_directory = .*|data_directory = '$PG_DATA_DIR'|" "$conf"
+  fi
+  if [[ "$state" == "reuse" ]] && ! grep -q "^data_directory = '$PG_DATA_DIR'" "$conf"; then
+    # Existing config (e.g. an earlier boot of this VM) points elsewhere, but the data on the disk
+    # is verified (same major version, PG_VERSION present): repoint it. Idempotent.
+    echo "Repairing data_directory in $conf: now $(grep -E '^data_directory' "$conf" || echo unset), expected $PG_DATA_DIR"
+    if grep -q "^data_directory = " "$conf"; then
+      sed -i "s|^data_directory = .*|data_directory = '$PG_DATA_DIR'|" "$conf"
+    else
+      echo "data_directory = '$PG_DATA_DIR'" >> "$conf"
+    fi
   fi
   grep -q "^data_directory = '$PG_DATA_DIR'" "$conf" || { echo "ERROR: $conf does not point at $PG_DATA_DIR" >&2; exit 4; }
   echo "$state" > "$SENTINEL_DIR/cluster-origin"

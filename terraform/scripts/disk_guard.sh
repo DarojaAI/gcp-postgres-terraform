@@ -163,3 +163,31 @@ pg_data_state() {
     echo foreign
   fi
 }
+
+# Interrupted-initdb detection.
+#   pg_initdb_marker_state DIR MARKER -> none | empty | partial | foreign
+# MARKER is a file the init script writes on the data disk (outside DIR) right BEFORE it runs
+# initdb on a data directory that was empty, and removes right after initdb succeeded. So:
+#   none     no marker: initdb never started here, or finished. Nothing to do.
+#   empty    marker, DIR missing or empty: initdb was interrupted before writing anything.
+#   partial  marker, and DIR holds ONLY what initdb creates (known top-level names; base/ only the
+#            template databases 1, 4, 5; no postmaster.pid, no user database): an interrupted initdb
+#            on a disk that was empty when it started. Safe to move aside and retry.
+#   foreign  marker, but DIR holds anything else (another top-level file, a user database, a running
+#            or ever-started server): NOT ours to touch. The caller must refuse.
+# It never changes anything.
+_PG_INITDB_NAMES=" base global pg_commit_ts pg_dynshmem pg_hba.conf pg_ident.conf pg_logical pg_multixact pg_notify pg_replslot pg_serial pg_snapshots pg_stat pg_stat_tmp pg_subtrans pg_tblspc pg_twophase PG_VERSION pg_wal pg_xact postgresql.auto.conf postgresql.conf "
+pg_initdb_marker_state() {
+  local dir="$1" marker="$2" n
+  if [[ ! -e "$marker" ]]; then echo none; return 0; fi
+  if [[ ! -d "$dir" ]] || [[ -z "$(ls -A "$dir" 2>/dev/null)" ]]; then echo empty; return 0; fi
+  while IFS= read -r n; do
+    [[ "$_PG_INITDB_NAMES" == *" $n "* ]] || { echo foreign; return 0; }
+  done < <(find "$dir" -mindepth 1 -maxdepth 1 -printf '%f\n')
+  if [[ -d "$dir/base" ]]; then
+    while IFS= read -r n; do
+      case "$n" in 1|4|5) ;; *) echo foreign; return 0 ;; esac
+    done < <(find "$dir/base" -mindepth 1 -maxdepth 1 -printf '%f\n')
+  fi
+  echo partial
+}
