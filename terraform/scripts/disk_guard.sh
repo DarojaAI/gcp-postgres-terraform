@@ -170,15 +170,57 @@ pg_data_state() {
 # initdb on a data directory that was empty, and removes right after initdb succeeded. So:
 #   none     no marker: initdb never started here, or finished. Nothing to do.
 #   empty    marker, DIR missing or empty: initdb was interrupted before writing anything.
-#   partial  marker, and DIR holds ONLY what initdb creates (known top-level names; base/ only the
-#            template databases 1, 4, 5; no postmaster.pid, no user database): an interrupted initdb
-#            on a disk that was empty when it started. Safe to move aside and retry.
-#   foreign  marker, but DIR holds anything else (another top-level file, a user database, a running
-#            or ever-started server): NOT ours to touch. The caller must refuse.
+#   partial  marker, and DIR looks exactly like a bare initdb (all checks below pass): safe to move
+#            aside and retry.
+#   foreign  marker, but DIR could be a real cluster: NOT ours to touch. The caller must refuse.
+# Directory is foreign when ANY of these holds (they cannot be told apart from user data in base/5,
+# so every sign of use refuses):
+#   * a top-level name initdb does not create (postmaster.opts and postmaster.pid included)
+#   * anything in base/ other than the template databases 1, 4, 5
+#   * pg_wal holds more than the single first WAL segment (or a .history/.partial/other file)
+#   * pg_controldata (when $PG_CONTROLDATA is executable) reports a state other than "shut down", or
+#     a latest checkpoint outside the first 16 MB segment (0/1000000-0/1FFFFFF) that initdb writes
+#   * the marker is older than the current boot (PG_BTIME, default /proc/stat btime) AND the
+#     cluster shows it was ever started (global/pg_internal.init, a non-empty pg_stat, current_logfiles)
 # It never changes anything.
 _PG_INITDB_NAMES=" base global pg_commit_ts pg_dynshmem pg_hba.conf pg_ident.conf pg_logical pg_multixact pg_notify pg_replslot pg_serial pg_snapshots pg_stat pg_stat_tmp pg_subtrans pg_tblspc pg_twophase PG_VERSION pg_wal pg_xact postgresql.auto.conf postgresql.conf "
+
+_pg_initdb_wal_is_bare() { # pg_wal holds exactly one 24-hex segment (+ archive_status, summaries)
+  local dir="$1/pg_wal" n segs=0
+  [[ -d "$dir" ]] || return 0
+  while IFS= read -r n; do
+    case "$n" in
+      archive_status|summaries) ;;
+      [0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F]) segs=$((segs + 1)) ;;
+      *) return 1 ;;
+    esac
+  done < <(find "$dir" -mindepth 1 -maxdepth 1 -printf '%f\n')
+  [[ "$segs" -le 1 ]]
+}
+
+_pg_initdb_control_is_bare() { # skipped (true) when pg_controldata is not available
+  local ctl="${PG_CONTROLDATA:-}" out state loc seg hi lo
+  [[ -n "$ctl" && -x "$ctl" && -f "$1/global/pg_control" ]] || return 0
+  out="$(LC_ALL=C "$ctl" "$1" 2>/dev/null)" || return 0
+  [[ -n "$out" ]] || return 0
+  state="$(awk -F': *' '/^Database cluster state/ {print $2}' <<<"$out")"
+  [[ "$state" == "shut down" ]] || return 1
+  seg="$(awk -F': *' '/^Bytes per WAL segment/ {print $2}' <<<"$out")"
+  [[ "$seg" == 16777216 ]] || return 0
+  loc="$(awk -F': *' '/^Latest checkpoint location/ {print $2}' <<<"$out")"
+  hi="$((16#${loc%%/*}))"; lo="$((16#${loc##*/}))"
+  [[ "$hi" -eq 0 && "$lo" -ge $((16#1000000)) && "$lo" -lt $((16#2000000)) ]]
+}
+
+_pg_initdb_ever_started() {
+  local d="$1"
+  [[ -e "$d/global/pg_internal.init" || -e "$d/current_logfiles" ]] && return 0
+  [[ -d "$d/pg_stat" && -n "$(ls -A "$d/pg_stat" 2>/dev/null)" ]] && return 0
+  return 1
+}
+
 pg_initdb_marker_state() {
-  local dir="$1" marker="$2" n
+  local dir="$1" marker="$2" n btime mtime
   if [[ ! -e "$marker" ]]; then echo none; return 0; fi
   if [[ ! -d "$dir" ]] || [[ -z "$(ls -A "$dir" 2>/dev/null)" ]]; then echo empty; return 0; fi
   while IFS= read -r n; do
@@ -188,6 +230,13 @@ pg_initdb_marker_state() {
     while IFS= read -r n; do
       case "$n" in 1|4|5) ;; *) echo foreign; return 0 ;; esac
     done < <(find "$dir/base" -mindepth 1 -maxdepth 1 -printf '%f\n')
+  fi
+  _pg_initdb_wal_is_bare "$dir" || { echo foreign; return 0; }
+  _pg_initdb_control_is_bare "$dir" || { echo foreign; return 0; }
+  btime="${PG_BTIME:-$(awk '/^btime/ {print $2}' /proc/stat 2>/dev/null)}"
+  mtime="$(stat -c %Y "$marker" 2>/dev/null || echo 0)"
+  if [[ -n "$btime" && "$mtime" -lt "$btime" ]] && _pg_initdb_ever_started "$dir"; then
+    echo foreign; return 0
   fi
   echo partial
 }

@@ -283,6 +283,8 @@ setup_cluster() {
   local conf="$${PG_CONF_ROOT:-/etc/postgresql}/$POSTGRES_VERSION/main/postgresql.conf"
   local default_dir="/var/lib/postgresql/$POSTGRES_VERSION/main"
   local marker="$MOUNT_POINT/.pg-initdb-in-progress"
+  local ctl="/usr/lib/postgresql/$POSTGRES_VERSION/bin/pg_controldata"
+  if [[ -x "$ctl" ]]; then export PG_CONTROLDATA="$ctl"; fi
 
   # An interrupted initdb (this script died or the VM was reset mid-initdb) can leave a partial
   # data directory, even a PG_VERSION, that would otherwise look like a cluster to adopt. The

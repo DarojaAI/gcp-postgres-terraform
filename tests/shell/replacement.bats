@@ -240,6 +240,61 @@ PY
   [ "$(pg_initdb_marker_state "$d" "$T/marker")" = foreign ]
 }
 
+# Hardening: a bare initdb must be told apart from a real cluster whose data sits in base/5.
+
+bare_initdb() { # DIR : what initdb leaves (one WAL segment, template databases only)
+  mkdir -p "$1/base/1" "$1/base/4" "$1/base/5" "$1/global" "$1/pg_wal/archive_status"
+  echo 15 > "$1/PG_VERSION"; touch "$1/global/pg_control" "$1/pg_wal/000000010000000000000001"
+}
+
+@test "initdb marker: a bare initdb is partial; postmaster.opts, a second WAL segment or a WAL history file make it foreign" {
+  touch "$T/marker"; d="$T/pg"; bare_initdb "$d"
+  [ "$(pg_initdb_marker_state "$d" "$T/marker")" = partial ]
+  touch "$d/postmaster.opts"
+  [ "$(pg_initdb_marker_state "$d" "$T/marker")" = foreign ]
+  rm "$d/postmaster.opts"
+  touch "$d/pg_wal/000000010000000000000002"
+  [ "$(pg_initdb_marker_state "$d" "$T/marker")" = foreign ]
+  rm "$d/pg_wal/000000010000000000000002"; touch "$d/pg_wal/00000002.history"
+  [ "$(pg_initdb_marker_state "$d" "$T/marker")" = foreign ]
+}
+
+fake_controldata() { # STATE CHECKPOINT_LOCATION
+  cat > "$T/pg_controldata" <<STUB
+#!/bin/bash
+echo "Database cluster state:               $1"
+echo "Latest checkpoint location:           $2"
+echo "Bytes per WAL segment:                16777216"
+STUB
+  chmod +x "$T/pg_controldata"; export PG_CONTROLDATA="$T/pg_controldata"
+}
+
+@test "initdb marker: pg_controldata - shut down at the initdb checkpoint is partial; any other state or a later checkpoint is foreign" {
+  touch "$T/marker"; d="$T/pg"; bare_initdb "$d"
+  fake_controldata "shut down" "0/1B2C3D8"
+  [ "$(pg_initdb_marker_state "$d" "$T/marker")" = partial ]
+  fake_controldata "in production" "0/1B2C3D8"
+  [ "$(pg_initdb_marker_state "$d" "$T/marker")" = foreign ]
+  fake_controldata "shut down" "0/3000028"
+  [ "$(pg_initdb_marker_state "$d" "$T/marker")" = foreign ]
+  fake_controldata "shut down" "1/1000028"
+  [ "$(pg_initdb_marker_state "$d" "$T/marker")" = foreign ]
+  unset PG_CONTROLDATA   # not available: the check is skipped, the other checks still apply
+  [ "$(pg_initdb_marker_state "$d" "$T/marker")" = partial ]
+}
+
+@test "initdb marker: marker older than this boot AND the cluster was ever started is foreign" {
+  touch "$T/marker"; d="$T/pg"; bare_initdb "$d"
+  export PG_BTIME=$(( $(date +%s) + 100 ))   # boot is after the marker
+  [ "$(pg_initdb_marker_state "$d" "$T/marker")" = partial ]   # never started: still a bare initdb
+  touch "$d/global/pg_internal.init"
+  [ "$(pg_initdb_marker_state "$d" "$T/marker")" = foreign ]
+  rm "$d/global/pg_internal.init"; mkdir -p "$d/pg_stat"; touch "$d/pg_stat/pgstat.stat"
+  [ "$(pg_initdb_marker_state "$d" "$T/marker")" = foreign ]
+  export PG_BTIME=1                           # marker is from this boot: those files cannot be from before it
+  [ "$(pg_initdb_marker_state "$d" "$T/marker")" = partial ]
+}
+
 # ---- setup_cluster (step 7 of postgres_init.sh) with stubbed pg_* tools ---------------------
 
 # Extract setup_cluster from the rendered startup script and run it in a subshell with fake
@@ -341,4 +396,14 @@ HARNESS
   [ "$(cat "$T/sentinel/cluster-origin")" = reuse ]
   ! ls -d "$T"/mnt/pg_data.incomplete-initdb.* 2>/dev/null
   [ ! -e "$T/dropcluster.calls" ]
+}
+
+@test "setup_cluster: marker + a started cluster (postmaster.opts, user data in base/5): refuse (4), nothing moved" {
+  mkdir -p "$T/mnt/pg_data/base/1" "$T/mnt/pg_data/base/5" "$T/etc-postgresql/15/main"
+  echo 15 > "$T/mnt/pg_data/PG_VERSION"; echo precious > "$T/mnt/pg_data/base/5/16999"; touch "$T/mnt/pg_data/postmaster.opts" "$T/mnt/.pg-initdb-in-progress"
+  run_setup_cluster ""
+  [ "$status" -eq 4 ]
+  [ "$(cat "$T/mnt/pg_data/base/5/16999")" = precious ]
+  ! ls -d "$T"/mnt/pg_data.incomplete-initdb.* 2>/dev/null
+  [ ! -e "$T/createcluster.calls" ] && [ ! -e "$T/dropcluster.calls" ]
 }
