@@ -82,3 +82,17 @@ def test_consumer_contract_unchanged():
 def test_secret_version_rotation_does_not_destroy_old_versions():
     for key in ("password", "user", "db", "host", "port"):
         assert 'deletion_policy = "DISABLE"' in resource_body("google_secret_manager_secret_version", f"postgres_{key}_wo")
+
+
+def test_sync_script_serialises_runs_with_flock():
+    src = (ROOT / "terraform/scripts/postgres-sync-password.sh").read_text()
+    assert "flock -w" in src and "/run/postgres-sync-password.lock" in src
+    assert src.index("flock -w") < src.index("source /etc/postgres-password-sync.env")
+
+
+def test_repo_pins_lf_line_endings():
+    attrs = (ROOT / ".gitattributes").read_text().split("\n")
+    for pat in ("*.tf", "*.sh", "*.py"):
+        assert f"{pat} text eol=lf" in attrs
+    for p in ROOT.rglob("*.tf"):
+        assert b"\r" not in p.read_bytes(), p
