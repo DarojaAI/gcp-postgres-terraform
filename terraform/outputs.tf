@@ -157,6 +157,11 @@ output "instance_id" {
   value       = google_compute_instance.postgres.id
 }
 
+output "instance_creation_timestamp" {
+  description = "RFC 3339 creation time of the current Compute Engine instance. It changes whenever the VM is created or replaced; callers compare it with plantimestamp() to tell whether this apply (re)booted the VM (terraform-gcp-wrappers vm_changed)."
+  value       = google_compute_instance.postgres.creation_timestamp
+}
+
 output "data_disk_name" {
   description = "Name of the persistent data disk (use it for on-demand snapshots before a planned VM replacement)"
   value       = google_compute_disk.postgres_data.name

@@ -60,6 +60,11 @@ output "instance_id" {
   value       = module.postgres_module.instance_id
 }
 
+output "instance_creation_timestamp" {
+  description = "RFC 3339 creation time of the current VM; changes on every create or replace"
+  value       = module.postgres_module.instance_creation_timestamp
+}
+
 output "internal_ip" {
   description = "PostgreSQL internal IP address"
   value       = module.postgres_module.internal_ip
