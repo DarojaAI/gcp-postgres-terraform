@@ -457,6 +457,7 @@ env {
 | `service_account_email` | VM service account email |
 | `backup_bucket_name` | GCS bucket name for automated backups |
 | `postgres_vm_name` | Compute Engine instance name |
+| `instance_creation_timestamp` | RFC 3339 creation time of the current VM; changes on every create or replace (compare with `plantimestamp()` to detect a reboot in this apply) |
 | `network_name` | VPC network name |
 | `subnet_name` | Subnet name |
 
