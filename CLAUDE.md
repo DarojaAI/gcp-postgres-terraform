@@ -11,12 +11,7 @@
 
 **Module constraint:** This repo is consumed as a git module. A module MUST NOT have a `backend` block. Backend is always provided by the consuming root module.
 
-**Before tagging a new release:**
-1. Verify steps above pass
-2. Run `terraform init -backend=false` on a clean checkout of the tag
-3. Tag semantically: `git tag -a v1.x -m "description"`
-4. Push: `git push origin main && git push origin v1.x`
-5. Update consuming repos to new ref
+**Releases:** never tag by hand and never delete or move a tag. Versions come from git tags via semantic-release on push to `main` (see "Release Process" below and [RELEASE.md](RELEASE.md)). Before merging to `main`, the steps above must pass; after a release, update consuming repos to the new ref.
 
 ## Repository Structure
 
@@ -28,7 +23,7 @@ gcp-postgres-terraform/
 ├── main.tf                 ← root wrapper: calls ./terraform and re-exports outputs
 ├── variables.tf            ← root variables (re-declared from nested)
 ├── versions.tf             ← provider version constraints
-├── VERSION                 ← managed by Release Please
+├── VERSION                 ← bumped by the release workflow's own PR (semantic-release; tags are the source of truth)
 └── terraform/              ← nested implementation
     ├── postgres_module.tf  ← actual provisioning logic (compute, IAM, GCS, secrets)
     ├── variables.tf

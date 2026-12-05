@@ -6,6 +6,11 @@
 # SCRAM verifier (computed here), so it cannot reach postgres logs.
 # Not a Terraform template: plain `$`.
 set -euo pipefail
+# One run at a time: the 30 s timer, the init script (initial sync and health check) and a manual
+# run can overlap. A second run waits up to 2 minutes for the first instead of racing it
+# (two concurrent ALTER ROLE or secret reads are harmless but noisy); it then proceeds.
+exec 9> /run/postgres-sync-password.lock
+flock -w 120 9 || { echo "postgres-sync-password: another run still holds the lock after 120s" >&2; exit 1; }
 # shellcheck disable=SC1091
 source /etc/postgres-password-sync.env
 
