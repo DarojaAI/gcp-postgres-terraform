@@ -259,8 +259,11 @@ mkdir -p "\$SENTINEL_DIR" "\$MOUNT_POINT"
 chown() { :; }
 pg_createcluster() { # V main -d DIR : fake initdb
   echo "\$*" >> "$T/createcluster.calls"
-  mkdir -p "\$PG_CONF_ROOT/\$1/main" "\$4/base/1" "\$4/global"
-  echo "\$1" > "\$4/PG_VERSION"
+  mkdir -p "\$PG_CONF_ROOT/\$1/main"
+  if [[ "\$4" == "\$PG_DATA_DIR" ]]; then # initdb into the data disk; an adopt call only writes config
+    mkdir -p "\$4/base/1" "\$4/global"
+    echo "\$1" > "\$4/PG_VERSION"
+  fi
   echo "data_directory = '\$4'" > "\$PG_CONF_ROOT/\$1/main/postgresql.conf"
 }
 pg_dropcluster() { echo "\$*" >> "$T/dropcluster.calls"; rm -rf "\$PG_CONF_ROOT/\$1/main" "\$PG_DATA_DIR"; }
