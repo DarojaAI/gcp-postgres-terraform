@@ -23,6 +23,22 @@
 
 PG_DISK_LABEL_DEFAULT="pgdata"
 
+# Overridable for tests: UDEVADM, PG_DISK_WAIT_SECONDS (default 90), PG_DISK_POLL_SECONDS (default 2).
+# On a fresh VM the /dev/disk/by-id/google-* symlink can appear a little after the startup
+# script begins. Wait for udev, then poll, before refusing. Refusing after the timeout is still
+# exit 3 with nothing formatted.
+_pg_disk_wait_for_device() {
+  local dev="$1" waited=0 max="${PG_DISK_WAIT_SECONDS:-90}" step="${PG_DISK_POLL_SECONDS:-2}"
+  [[ -e "$dev" ]] && return 0
+  _pg_disk_log "$dev not present yet: waiting for udev, then polling up to ${max}s"
+  "${UDEVADM:-udevadm}" settle --timeout=30 >/dev/null 2>&1 || true
+  while [[ ! -e "$dev" && "$waited" -lt "$max" ]]; do
+    sleep "$step"
+    waited=$((waited + step))
+  done
+  [[ -e "$dev" ]]
+}
+
 _pg_disk_log() { echo "[disk-guard] $*" >&2; }
 
 _pg_disk_refuse() {
@@ -37,8 +53,8 @@ _pg_blkid() { "${BLKID:-blkid}" "$@" 2>/dev/null || true; }
 # Resolve the device symlink and make sure it is a real, whole, non-boot data disk.
 pg_disk_resolve() {
   local dev="$1" real root_src root_disk
-  if [[ ! -e "$dev" ]]; then
-    _pg_disk_refuse "data disk $dev does not exist (is the disk attached with device_name=postgres-data?)"
+  if ! _pg_disk_wait_for_device "$dev"; then
+    _pg_disk_refuse "data disk $dev does not exist after waiting ${PG_DISK_WAIT_SECONDS:-90}s (is the disk attached with device_name=postgres-data?)"
     return 3
   fi
   real="$(readlink -f "$dev")"

@@ -9,7 +9,7 @@ setup() {
   T="$BATS_TEST_TMPDIR"
   IMG="$T/disk.img"
   MP="$T/mnt"
-  export PG_DISK_ALLOW_FILE=1 PG_FSTAB="$T/fstab"
+  export PG_DISK_ALLOW_FILE=1 PG_FSTAB="$T/fstab" PG_DISK_WAIT_SECONDS=2 PG_DISK_POLL_SECONDS=1 UDEVADM=true
   : > "$PG_FSTAB"
   mkdir -p "$T/bin"
 
@@ -140,6 +140,25 @@ PY
   run pg_disk_prepare "$T/does-not-exist" pgdata "$MP"
   [ "$status" -eq 3 ]
   [[ "$output" == *"does not exist"* ]]
+}
+
+@test "device that appears during the bounded wait is used (and formatted only if blank)" {
+  new_img
+  mv "$IMG" "$T/late.img"
+  ( sleep 1; mv "$T/late.img" "$IMG" ) &
+  PG_DISK_WAIT_SECONDS=10 run pg_disk_prepare "$IMG" pgdata "$MP"
+  wait
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"waiting for udev"* ]]
+}
+
+@test "device that never appears: refuse (3) after the bounded wait, nothing formatted" {
+  start=$SECONDS
+  run pg_disk_prepare "$T/never" pgdata "$MP"
+  [ "$status" -eq 3 ]
+  [[ "$output" == *"after waiting"* ]]
+  [ $((SECONDS - start)) -ge 2 ]
+  ! mkfs_called
 }
 
 @test "second run after a successful one is a no-op (no second mkfs, single fstab line)" {
