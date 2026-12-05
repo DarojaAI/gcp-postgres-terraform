@@ -22,8 +22,10 @@ before relying on this module in production:
   You manage OS, PostgreSQL, and extensions yourself.
 - **Availability:** No Cloud SQL-grade automatic failover. HA relies on the single VM. Disk
   snapshots (`terraform/postgres_module.tf`) provide disaster recovery, not high availability.
-- **Backups:** Automated daily pg_dump to GCS via cron (`terraform/scripts/backup.sh`). This is
-  not point-in-time recovery (PITR) — you cannot restore to an arbitrary timestamp.
+- **Backups:** Automated daily `pg_dump` to GCS via cron (`terraform/scripts/postgres-backup.sh`,
+  installed on the VM as `/opt/postgres-backup/backup.sh`; from v5.0.0, earlier versions had no dump
+  job) plus daily disk snapshots. This is not point-in-time recovery (PITR). Restore drill and
+  planned VM replacement: [docs/SECRETS-OUT-OF-STATE.md](docs/SECRETS-OUT-OF-STATE.md).
 - **Scalability:** Vertical scaling only (change `machine_type`). No read replicas, no
   connection pooling via Cloud SQL, no automatic storage scaling.
 
@@ -324,8 +326,10 @@ gcp-postgres-terraform/
 │   ├── postgres_module.tf      # Core PostgreSQL provisioning
 │   ├── outputs.tf              # Connection info, IPs, secrets, etc.
 │   └── scripts/
-│       ├── postgres_init.sh    # VM startup script (runs on first boot)
-│       └── backup.sh           # Backup cron script
+│       ├── postgres_init.sh    # VM startup script (runs on every boot, steps are idempotent)
+│       ├── disk_guard.sh       # Data-disk safety checks (never formats a disk that holds data)
+│       ├── postgres-backup.sh  # Backup, row counts, restore drill
+│       └── postgres-sync-password.sh  # Role password sync from Secret Manager
 ├── schema/
 │   └── init.sql                # Base schema (pgvector + minimal)
 ├── README.md                   # This file

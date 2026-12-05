@@ -132,6 +132,29 @@ variable "disk_type" {
   }
 }
 
+variable "data_disk_snapshot" {
+  description = <<-EOT
+    ROLLBACK ONLY. Self link or name of a snapshot to create the data disk from (see the rollback
+    card in docs/SECRETS-OUT-OF-STATE.md). Empty (default) = a blank disk, formatted by the disk
+    guard on first boot. Changing it on an existing disk would force a new disk, which
+    prevent_destroy blocks: restore by `terraform state rm`-ing the old disk first, together with a
+    new data_disk_name_suffix, so the old disk stays in GCP untouched.
+  EOT
+  type        = string
+  default     = ""
+}
+
+variable "data_disk_name_suffix" {
+  description = "ROLLBACK ONLY. Suffix appended to the data disk name (<instance_name>-data<suffix>), e.g. \"-r1\" for a disk restored from a snapshot. Leave empty normally."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = can(regex("^(-[a-z0-9]+)*$", var.data_disk_name_suffix))
+    error_message = "data_disk_name_suffix must be empty or look like -r1 (lowercase letters, digits, hyphens)."
+  }
+}
+
 variable "backup_bucket_force_destroy" {
   description = "Force destroy the backup bucket when running terraform destroy"
   type        = bool

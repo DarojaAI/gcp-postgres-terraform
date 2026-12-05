@@ -5,10 +5,8 @@ on:
     branches:
       - master
       - main
+  # No branch filter: stacked PRs (base is not main) get the same checks.
   pull_request:
-    branches:
-      - master
-      - main
   workflow_dispatch:
 
 jobs:
@@ -64,6 +62,12 @@ jobs:
           pip install pytest
           python3 .github/scripts/check_secrets_out_of_state.py .
           python3 -m pytest -q tests
+
+      - name: Shell tests (disk guard, startup script, replacement tooling)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq bats e2fsprogs util-linux
+          bats tests/shell
 
       - name: Check for large files
         run: python3 .github/scripts/check_large_files.py

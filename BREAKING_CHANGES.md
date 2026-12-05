@@ -1,3 +1,17 @@
+# Breaking Changes - v5.0.0 (secrets out of state, planned VM replacement)
+
+Runbook: [docs/SECRETS-OUT-OF-STATE.md](docs/SECRETS-OUT-OF-STATE.md). Nothing changes for a consumer until it bumps its pin.
+
+1. **The Postgres VM is replaced once** (destroy-then-create). Take a snapshot and a dump and pass a restore drill first. The data disk is kept (`prevent_destroy`, attached not owned) and the new startup script never formats a disk that holds data.
+2. **Never roll back to a pre-v5 ref while the VM is created**: the old script formats the re-attached data disk on a fresh boot disk.
+3. Terraform >= 1.11. `postgres_db_password` is optional and `ephemeral`; secret versions are write-only `*_wo` resources (five new versions, the old ones forgotten in state, never destroyed). Rotation is `postgres_db_password_version`, applied within ~1 minute by an on-VM sync service.
+4. The data disk has `lifecycle.prevent_destroy`: `terraform destroy` of the whole stack (and any plan that deletes or replaces the disk, for example a changed `disk_type`, `zone`, `data_disk_name_suffix` or `data_disk_snapshot`) **fails with an error by design**; nothing is deleted. To decommission a stack on purpose, take a snapshot and dump first, then remove the `prevent_destroy` block in a reviewed change, or `terraform state rm` the disk to keep it outside Terraform. CI or automation that runs `terraform destroy` for ephemeral environments must be adjusted before it upgrades.
+5. The instance is no longer `create_before_destroy` (#69).
+6. `enable_backups` / `backup_schedule` now actually install a daily `pg_dump` cron (earlier versions had none).
+7. Unchanged: the five secret containers and ids, `cross_project_iam_grants`, the dev-nexus viewer grant, the outputs `secret_full_resource_names` and `postgres_password_secret`.
+
+---
+
 # Breaking Changes - VPC Infrastructure Refactor
 
 **Release**: v1.27.0

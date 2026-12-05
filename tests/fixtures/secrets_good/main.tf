@@ -24,3 +24,17 @@ resource "google_compute_instance" "vm" {
     db_password_secret_id = "projects/p/secrets/s"
   })
 }
+
+locals {
+  base = "https://example.com/a//b" # a comment with // inside
+  boot = format("%s;", local.base)
+}
+
+resource "google_compute_instance" "vm2" {
+  metadata = { url = "https://example.com", secret_ref = google_secret_manager_secret.s.id }
+  metadata_startup_script = replace(file("${path.module}/templates/boot.tftpl"), "x", local.boot)
+}
+
+resource "google_secret_manager_secret" "s" {
+  secret_id = "s"
+}

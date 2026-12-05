@@ -13,3 +13,4 @@
 
 # Local-only documentation (operator notes, server IPs, etc.)
 docs-private/
+__pycache__/

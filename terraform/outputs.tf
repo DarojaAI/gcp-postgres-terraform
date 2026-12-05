@@ -157,6 +157,11 @@ output "instance_id" {
   value       = google_compute_instance.postgres.id
 }
 
+output "data_disk_name" {
+  description = "Name of the persistent data disk (use it for on-demand snapshots before a planned VM replacement)"
+  value       = google_compute_disk.postgres_data.name
+}
+
 output "disk_id" {
   description = "ID of the persistent data disk"
   value       = google_compute_disk.postgres_data.id

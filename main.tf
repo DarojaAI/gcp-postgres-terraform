@@ -34,6 +34,8 @@ module "postgres_module" {
 
   disk_size_gb                = var.disk_size_gb
   disk_type                   = var.disk_type
+  data_disk_snapshot          = var.data_disk_snapshot
+  data_disk_name_suffix       = var.data_disk_name_suffix
   backup_bucket_force_destroy = var.backup_bucket_force_destroy
   log_all_statements          = var.log_all_statements
 
@@ -113,6 +115,11 @@ output "ssh_command" {
 output "ssh_user" {
   description = "SSH user for PostgreSQL VM"
   value       = module.postgres_module.ssh_user
+}
+
+output "data_disk_name" {
+  description = "Name of the persistent data disk"
+  value       = module.postgres_module.data_disk_name
 }
 
 output "backup_bucket_name" {

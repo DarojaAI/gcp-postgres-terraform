@@ -30,3 +30,27 @@ def test_good_fixture_passes(capsys):
 def test_repo_passes(capsys):
     rc, out = run(ROOT, capsys)
     assert rc == 0, out
+
+
+def test_routes_fixture_trips_new_rules(capsys):
+    rc, out = run(FIX / "secrets_routes_bad", capsys)
+    assert rc == 1
+    for needle in (
+        "R1 ",  # regional secret version with secret_data
+        "R6 ",  # data sources reading secret versions (plain and regional _access)
+        "R7 ",  # metadata routes
+        "R5 ",  # template reached through file()
+    ):
+        assert needle in out, f"{needle!r} not reported:\n{out}"
+    assert "regional_secret_version_access" in out
+    # each instance route is caught: metadata map after `//` in a string, local, file(), data source
+    for inst in ("'a'", "'b'", "'d'"):
+        assert f"instance {inst}" in out, f"instance {inst} not flagged:\n{out}"
+    assert "boot.tftpl" in out
+
+
+def test_strip_comments_keeps_strings_and_heredocs():
+    src = 'a = "https://x//y" # c\nb = <<EOT\n# not a comment // here\nEOT\n/* gone */ c = 1 // gone\nd = "${format("//%s", var.x)}"\n'
+    got = chk.strip_comments(src)
+    assert "https://x//y" in got and "# not a comment // here" in got and 'format("//%s"' in got
+    assert "gone" not in got and "# c" not in got
