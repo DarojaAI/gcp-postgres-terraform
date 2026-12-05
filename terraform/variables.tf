@@ -86,9 +86,33 @@ variable "postgres_port" {
 }
 
 variable "postgres_db_password" {
-  description = "PostgreSQL database password"
+  description = <<-EOT
+    OPTIONAL. Database password supplied by the caller. Leave null (recommended):
+    the module then generates the password with an ephemeral random_password and
+    writes it to Secret Manager through a write-only argument, so it is never in
+    Terraform state or plan. Declared ephemeral: it is never persisted either way.
+    A caller-supplied value is only written when postgres_db_password_version changes.
+  EOT
   type        = string
+  default     = null
   sensitive   = true
+  ephemeral   = true
+}
+
+variable "postgres_db_password_version" {
+  description = <<-EOT
+    Rotation counter for the password secret. The secret version is (re)written only
+    when this number changes. Bump it (1 -> 2) to rotate: a new ephemeral password is
+    generated, a new Secret Manager version is written and the VM syncs the database
+    role to it (see docs/SECRETS-OUT-OF-STATE.md). Never decrease it.
+  EOT
+  type        = number
+  default     = 1
+
+  validation {
+    condition     = var.postgres_db_password_version >= 1 && floor(var.postgres_db_password_version) == var.postgres_db_password_version
+    error_message = "postgres_db_password_version must be a whole number >= 1."
+  }
 }
 
 # =============================================================================
@@ -125,6 +149,29 @@ variable "disk_type" {
   validation {
     condition     = contains(["pd-standard", "pd-ssd", "pd-balanced"], var.disk_type)
     error_message = "Disk type must be pd-standard, pd-ssd, or pd-balanced."
+  }
+}
+
+variable "data_disk_snapshot" {
+  description = <<-EOT
+    ROLLBACK ONLY. Self link or name of a snapshot to create the data disk from (see the rollback
+    card in docs/SECRETS-OUT-OF-STATE.md). Empty (default) = a blank disk, formatted by the disk
+    guard on first boot. Changing it on an existing disk would force a new disk, which
+    prevent_destroy blocks: restore by `terraform state rm`-ing the old disk first, together with a
+    new data_disk_name_suffix, so the old disk stays in GCP untouched.
+  EOT
+  type        = string
+  default     = ""
+}
+
+variable "data_disk_name_suffix" {
+  description = "ROLLBACK ONLY. Suffix appended to the data disk name (<instance_name>-data<suffix>), e.g. \"-r1\" for a disk restored from a snapshot. Leave empty normally."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = can(regex("^(-[a-z0-9]+)*$", var.data_disk_name_suffix))
+    error_message = "data_disk_name_suffix must be empty or look like -r1 (lowercase letters, digits, hyphens)."
   }
 }
 

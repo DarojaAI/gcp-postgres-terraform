@@ -10,7 +10,7 @@
 
 project_id = "my-gcp-project"
 instance_name = "my-postgres"
-postgres_db_password = "my-secure-password"
+# postgres_db_password: leave unset; the module generates it (never in state)
 
 # =============================================================================
 # Region (optional - defaults shown)

@@ -49,12 +49,6 @@ variable "postgres_db_user" {
   default     = "postgres"
 }
 
-variable "postgres_db_password" {
-  description = "Database password"
-  type        = string
-  sensitive   = true
-}
-
 variable "postgres_machine_type" {
   description = "VM machine type"
   type        = string

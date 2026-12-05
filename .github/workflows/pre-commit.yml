@@ -5,10 +5,8 @@ on:
     branches:
       - master
       - main
+  # No branch filter: stacked PRs (base is not main) get the same checks.
   pull_request:
-    branches:
-      - master
-      - main
   workflow_dispatch:
 
 jobs:
@@ -30,7 +28,7 @@ jobs:
       - name: Set up Terraform
         uses: hashicorp/setup-terraform@v3
         with:
-          terraform_version: ~1.6
+          terraform_version: 1.15.0
 
       - name: Install dependencies
         run: pip install pyyaml
@@ -59,6 +57,18 @@ jobs:
       - name: Check JSON syntax
         run: python3 .github/scripts/check_json.py
 
+      - name: Secrets-out-of-state policy check
+        run: |
+          pip install pytest
+          python3 .github/scripts/check_secrets_out_of_state.py .
+          python3 -m pytest -q tests
+
+      - name: Shell tests (disk guard, startup script, replacement tooling)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq bats e2fsprogs util-linux
+          bats tests/shell
+
       - name: Check for large files
         run: python3 .github/scripts/check_large_files.py
 
@@ -80,10 +90,15 @@ jobs:
       - name: Setup Terraform
         uses: hashicorp/setup-terraform@v3
         with:
-          terraform_version: ~1.6
+          terraform_version: 1.15.0
 
       - name: Terraform Validate
         run: |
           cd terraform
           terraform init -backend=false
           terraform validate
+
+      - name: Terraform test (secrets out of state)
+        run: |
+          cd terraform
+          terraform test

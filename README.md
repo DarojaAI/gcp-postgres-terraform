@@ -22,8 +22,10 @@ before relying on this module in production:
   You manage OS, PostgreSQL, and extensions yourself.
 - **Availability:** No Cloud SQL-grade automatic failover. HA relies on the single VM. Disk
   snapshots (`terraform/postgres_module.tf`) provide disaster recovery, not high availability.
-- **Backups:** Automated daily pg_dump to GCS via cron (`terraform/scripts/backup.sh`). This is
-  not point-in-time recovery (PITR) — you cannot restore to an arbitrary timestamp.
+- **Backups:** Automated daily `pg_dump` to GCS via cron (`terraform/scripts/postgres-backup.sh`,
+  installed on the VM as `/opt/postgres-backup/backup.sh`; from v5.0.0, earlier versions had no dump
+  job) plus daily disk snapshots. This is not point-in-time recovery (PITR). Restore drill and
+  planned VM replacement: [docs/SECRETS-OUT-OF-STATE.md](docs/SECRETS-OUT-OF-STATE.md).
 - **Scalability:** Vertical scaling only (change `machine_type`). No read replicas, no
   connection pooling via Cloud SQL, no automatic storage scaling.
 
@@ -94,7 +96,6 @@ module "postgres" {
 
   # Required
   project_id              = "your-gcp-project"
-  postgres_db_password    = "your-password"
 
   # Optional — all have defaults
   instance_name           = "rag-pg"
@@ -325,8 +326,10 @@ gcp-postgres-terraform/
 │   ├── postgres_module.tf      # Core PostgreSQL provisioning
 │   ├── outputs.tf              # Connection info, IPs, secrets, etc.
 │   └── scripts/
-│       ├── postgres_init.sh    # VM startup script (runs on first boot)
-│       └── backup.sh           # Backup cron script
+│       ├── postgres_init.sh    # VM startup script (runs on every boot, steps are idempotent)
+│       ├── disk_guard.sh       # Data-disk safety checks (never formats a disk that holds data)
+│       ├── postgres-backup.sh  # Backup, row counts, restore drill
+│       └── postgres-sync-password.sh  # Role password sync from Secret Manager
 ├── schema/
 │   └── init.sql                # Base schema (pgvector + minimal)
 ├── README.md                   # This file
@@ -354,7 +357,7 @@ module "postgres" {
   instance_name           = "my-app-db"
   postgres_db_name        = "myapp"
   postgres_db_user        = "myapp_user"
-  postgres_db_password    = var.postgres_db_password   # Store in Secret Manager for production
+  # postgres_db_password omitted: generated ephemerally, written to Secret Manager, never in state
 
   postgres_version       = "15"
   machine_type           = "e2-micro"    # FREE tier eligible
@@ -418,7 +421,8 @@ env {
 |----------|------|----------|-------------|
 | `project_id` | string | **Yes** | GCP project ID. Must be passed explicitly — all GCP resources need it. |
 | `instance_name` | string | **Yes** | Unique name for this DB instance (lowercase, hyphens only). Used as prefix for all resource names. |
-| `postgres_db_password` | string | **Yes** | PostgreSQL password. Store in Secret Manager in production. |
+| `postgres_db_password` | string (ephemeral) | No | Leave `null` (default): the module generates the password and writes it to Secret Manager via a write-only argument, so it is never in state or plan. See [docs/SECRETS-OUT-OF-STATE.md](docs/SECRETS-OUT-OF-STATE.md). |
+| `postgres_db_password_version` | number | No | Rotation counter (default `1`). Bump to write a new generated password; the VM syncs the DB role to it. |
 | `postgres_db_name` | string | No | Database name. Default: `"postgres"` |
 | `postgres_db_user` | string | No | Database user. Default: `"postgres"` |
 | `postgres_version` | string | No | PostgreSQL version. Default: `"15"`. Options: `"14"`, `"15"`, `"16"` |

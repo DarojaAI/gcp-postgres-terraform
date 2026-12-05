@@ -11,9 +11,11 @@ postgres_version = "15"
 pgvector_enabled = true
 machine_type     = "e2-small"
 
-postgres_db_name     = "rag_taxonomy_dev"
-postgres_db_user     = "rag_dev"
-postgres_db_password = "CHANGEME"
+postgres_db_name = "rag_taxonomy_dev"
+postgres_db_user = "rag_dev"
+# postgres_db_password is intentionally NOT set: a literal here would override TF_VAR_postgres_db_password
+# (-var-file beats the environment) and be written to Secret Manager. Leave unset: the module
+# generates the password ephemerally (docs/SECRETS-OUT-OF-STATE.md).
 max_connections      = "20"
 shared_buffers       = "128MB"
 work_mem             = "4MB"
@@ -29,8 +31,8 @@ allow_ssh_from_cidrs      = []
 
 disk_type               = "pd-standard"
 disk_size_gb            = 20
-backup_retention_days   = 3
-snapshot_retention_days = 3
+backup_retention_days   = 7
+snapshot_retention_days = 7
 
 backup_bucket_name = "rag-postgres-backups-dev"
 
