@@ -142,3 +142,30 @@ run "rollback_disk_from_snapshot_has_suffix" {
     error_message = "restored disk must be created from the given snapshot"
   }
 }
+
+run "ssh_cidrs_widen_to_slash_16_by_default" {
+  command = plan
+
+  variables {
+    allow_ssh_from_cidrs = ["35.235.240.0/20"]
+  }
+
+  assert {
+    condition     = google_compute_firewall.allow_ssh[0].source_ranges == toset(["35.235.0.0/16"])
+    error_message = "default behaviour changed: entries must still widen to their /16"
+  }
+}
+
+run "ssh_cidrs_exact_when_aggregation_off" {
+  command = plan
+
+  variables {
+    allow_ssh_from_cidrs = ["35.235.240.0/20", "2001:db8::/32"]
+    aggregate_ssh_cidrs  = false
+  }
+
+  assert {
+    condition     = google_compute_firewall.allow_ssh[0].source_ranges == toset(["35.235.240.0/20"])
+    error_message = "with aggregate_ssh_cidrs = false the rule must open exactly the given IPv4 CIDRs (IPv6 still dropped)"
+  }
+}

@@ -32,10 +32,13 @@ locals {
   ] : []
   github_actions_cidrs = slice(compact(distinct(local.github_actions_ipv4)), 0, min(5000, length(compact(distinct(local.github_actions_ipv4)))))
 
-  # Process allow_ssh_from_cidrs: filter IPv6, aggregate to /16, apply 5000 limit
+  # Process allow_ssh_from_cidrs: filter IPv6, aggregate to /16 unless aggregate_ssh_cidrs is
+  # false (then each CIDR is used as given, e.g. exactly Google's IAP range), apply 5000 limit
   ssh_cidrs_raw = [
     for cidr in var.allow_ssh_from_cidrs :
-    length(regexall(":", cidr)) > 0 ? "" : format("%s.0.0/16", join(".", slice(split(".", cidr), 0, 2)))
+    length(regexall(":", cidr)) > 0 ? "" : (
+      var.aggregate_ssh_cidrs ? format("%s.0.0/16", join(".", slice(split(".", cidr), 0, 2))) : cidr
+    )
   ]
   ssh_cidrs = slice(compact(distinct(local.ssh_cidrs_raw)), 0, min(5000, length(compact(distinct(local.ssh_cidrs_raw)))))
 }

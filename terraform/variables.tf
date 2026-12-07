@@ -255,6 +255,12 @@ variable "allow_ssh_from_cidrs" {
   default     = []
 }
 
+variable "aggregate_ssh_cidrs" {
+  description = "Widen each allow_ssh_from_cidrs entry to its /16 (default, keeps long lists under the firewall's source-range limit). Set false to use each CIDR exactly as given, e.g. only Google's IAP range 35.235.240.0/20."
+  type        = bool
+  default     = true
+}
+
 variable "assign_external_ip" {
   description = "Assign an external (public) IP to the PostgreSQL VM. Enable if you need direct access from outside VPC."
   type        = bool
