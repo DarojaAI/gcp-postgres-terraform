@@ -698,20 +698,24 @@ resource "google_monitoring_dashboard" "postgres" {
   project = var.project_id
   count   = var.enable_monitoring ? 1 : 0
 
+  # Keep this equal to what the Monitoring API stores, or every plan shows an
+  # in-place update: the API adds plotType/targetAxis defaults and drops zero
+  # zero-valued xPos/yPos, and etag/name are API-computed. Pinned by
+  # tests/test_dashboard_json.py.
   dashboard_json = jsonencode({
     displayName = "PostgreSQL Dashboard - ${var.instance_name}"
     mosaicLayout = {
       columns = 12
       tiles = [
         {
-          xPos   = 0
-          yPos   = 0
           width  = 6
           height = 4
           widget = {
             title = "CPU Utilization"
             xyChart = {
               dataSets = [{
+                plotType   = "LINE"
+                targetAxis = "Y1"
                 timeSeriesQuery = {
                   timeSeriesFilter = {
                     filter = "metric.type=\"compute.googleapis.com/instance/cpu/utilization\" AND resource.type=\"gce_instance\" AND resource.labels.instance_id=\"${google_compute_instance.postgres.instance_id}\""
@@ -727,13 +731,14 @@ resource "google_monitoring_dashboard" "postgres" {
         },
         {
           xPos   = 6
-          yPos   = 0
           width  = 6
           height = 4
           widget = {
             title = "Disk Usage"
             xyChart = {
               dataSets = [{
+                plotType   = "LINE"
+                targetAxis = "Y1"
                 timeSeriesQuery = {
                   timeSeriesFilter = {
                     filter = "metric.type=\"agent.googleapis.com/disk/percent_used\" AND resource.type=\"gce_instance\" AND resource.labels.instance_id=\"${google_compute_instance.postgres.instance_id}\""
