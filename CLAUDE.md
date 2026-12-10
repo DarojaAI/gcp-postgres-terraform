@@ -23,7 +23,6 @@ gcp-postgres-terraform/
 ├── main.tf                 ← root wrapper: calls ./terraform and re-exports outputs
 ├── variables.tf            ← root variables (re-declared from nested)
 ├── versions.tf             ← provider version constraints
-├── VERSION                 ← bumped by the release workflow's own PR (semantic-release; tags are the source of truth)
 └── terraform/              ← nested implementation
     ├── postgres_module.tf  ← actual provisioning logic (compute, IAM, GCS, secrets)
     ├── variables.tf
@@ -64,13 +63,13 @@ IAM bootstrap (Step 3), and terraform plan/apply (Step 4).
 | `pre-commit.yml` | PR | Runs pre-commit hooks (fmt, validate, etc.) |
 | `terraform-plan.yml` | manual | Terraform plan (disabled on PRs — see commit 9ecd9d0) |
 | `terraform-apply.yml` | manual | Terraform apply |
-| `release.yml` | push to main | semantic-release (reusable from public-workflows v2.2.0): tag, GitHub release, VERSION bump PR |
+| `release.yml` | push to main | semantic-release (reusable from public-workflows v2.2.0): tag and GitHub release |
 | `deploy-production.yml` | manual | Production deployment |
 | `validate-deployment.yml` | post-deploy | Smoke-test deployed instance |
 
 ## Release Process
 
-Releases are cut by **semantic-release** (`.github/workflows/release.yml` -> `DarojaAI/public-workflows` reusable v2.2.0), configured in `.releaserc.json` (conventionalcommits preset). The next version is computed from commits since the last tag that is an ancestor of `main` (v4.4.1 today). `VERSION` is bumped by the workflow's own PR; `package.json` "version" is not used.
+Releases are cut by **semantic-release** (`.github/workflows/release.yml` -> `DarojaAI/public-workflows` reusable v2.2.0), configured in `.releaserc.json` (conventionalcommits preset). The next version is computed from commits since the last tag that is an ancestor of `main` (v5.2.1 today). Tags are the only version source: there is no `VERSION` file, and `package.json` "version" is not used.
 
 | Commit | Release |
 |---|---|
@@ -84,7 +83,6 @@ Never delete or move release tags. The orphan tag `v4.5.0` (not an ancestor of `
 ### Check Current Version
 
 ```bash
-cat VERSION
 git describe --tags --abbrev=0 main
 ```
 

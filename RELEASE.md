@@ -7,11 +7,11 @@ Do not tag by hand and never delete tags.
 ## How the version is chosen
 
 - Config: `.releaserc.json` (`conventionalcommits` preset, branch `main`, GitHub release plugin).
-- The last release is the newest `vX.Y.Z` tag that is an **ancestor of `main`** (today `v4.4.1`).
+- The last release is the newest `vX.Y.Z` tag that is an **ancestor of `main`** (today `v5.2.1`).
 - Commits since then decide the bump: `fix:` patch, `feat:` minor, `feat!:`/`fix!:` or a
   `BREAKING CHANGE:` footer major. Squash merges keep the PR title as the subject: put the `!`
   in the title and the footer in the PR body.
-- The reusable workflow then bumps `VERSION` through its own PR and updates `VERSIONS.md`.
+- Tags are the only version source. The reusable workflow's `VERSION`/`VERSIONS.md` steps are off: their branch push is rejected by the repo ruleset (GH013).
 
 ## The orphan tag v4.5.0
 
