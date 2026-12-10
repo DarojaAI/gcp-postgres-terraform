@@ -1,13 +1,6 @@
 name: Deploy Production
 
 on:
-  push:
-    branches:
-      - main
-    paths:
-      - 'cloudbuild.yaml'
-      - 'Dockerfile'
-      - '.github/workflows/deploy-production.yml'
   workflow_dispatch:
     inputs:
       image_tag:
